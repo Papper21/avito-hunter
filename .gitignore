@@ -1,0 +1,14 @@
+# Личные данные (никогда не коммитить!)
+session_cookies.json
+config.json
+favorites.json
+
+# Окружение и кэши
+.venv/
+__pycache__/
+*.pyc
+
+# Архивы и логи
+*.zip
+*.tar.gz
+*.log

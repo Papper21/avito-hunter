@@ -1,0 +1,4 @@
+# Дополнительно: браузерный режим (если Авито блокирует обычные запросы)
+# Установка:  pip install -r requirements-browser.txt
+# Затем:      playwright install chromium
+playwright>=1.40

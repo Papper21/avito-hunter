@@ -1,0 +1,2106 @@
+"""Графический интерфейс Avito Hunter (CustomTkinter).
+
+Окно с панелью фильтров слева и результатами справа:
+- таблица объявлений (цена, выгода, характеристики),
+- детальная карточка с фото и описанием,
+- вкладка «Топ выгодных» с рейтингом недооценённых ноутбуков.
+"""
+
+import csv
+import json
+import os
+import queue
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+import webbrowser
+from dataclasses import asdict
+from io import BytesIO
+from tkinter import Menu, filedialog, messagebox, ttk
+
+import customtkinter as ctk
+import requests
+from PIL import Image, ImageTk
+
+from . import browsers as browser_registry
+from .avito import AvitoClient, AvitoError
+from .catalog import SERIES_BY_BRAND, models_for
+from .cities import ALL_CITIES
+from .deals import analyze_market, extract_model_display, model_key
+from .models import Listing, clean_display_title
+from .power import cpu_power, gpu_power, prefetch_for_listings
+from .rank import screen_score
+from .specs import apply_item_details, extract_specs
+from .suggest import alternatives as model_alternatives
+from .years import available_years, extract_year
+
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_PATH = os.path.join(APP_DIR, "config.json")
+COOKIES_PATH = os.path.join(APP_DIR, "session_cookies.json")
+ICON_PATH = os.path.join(APP_DIR, "assets", "icon.png")
+FAVORITES_PATH = os.path.join(APP_DIR, "favorites.json")
+
+BRANDS = [
+    "Любой", "Lenovo", "ASUS", "HP", "Dell", "MSI", "Gigabyte", "Acer",
+    "Aorus", "Alienware", "Honor", "Huawei", "Apple", "Samsung",
+]
+
+# синонимы брендов для фильтрации (латиница + кириллица)
+BRAND_ALIASES = {
+    "Lenovo": ("lenovo", "леново"),
+    "ASUS": ("asus", "асус", "эсус"),
+    "HP": ("hp", "hewlett", "хьюлетт", "павильон"),
+    "Dell": ("dell", "делл"),
+    "MSI": ("msi", "мси"),
+    "Gigabyte": ("gigabyte", "гигабайт"),
+    "Acer": ("acer", "асер", "эйсер"),
+    "Aorus": ("aorus", "аорус"),
+    "Alienware": ("alienware", "элиенваре"),
+    "Honor": ("honor", "хонор"),
+    "Huawei": ("huawei", "хуавей", "хуавэй"),
+    "Apple": ("apple", "macbook", "макбук", "эппл"),
+    "Samsung": ("samsung", "самсунг"),
+}
+
+# популярные размеры экрана для выпадающего списка:
+# подпись -> (от, до) — с запасом, чтобы в класс попадали 14 / 14.0 / 14.1
+DIAG_PRESET_TOP = "популярные размеры…"
+DIAG_PRESET_ANY = "любая (сбросить)"
+DIAG_PRESETS = {
+    "11.6 дюйма": ("11.5", "11.7"),
+    "12.5 дюйма": ("12.4", "12.6"),
+    "13.3 дюйма": ("13.1", "13.5"),
+    "14 дюймов": ("13.8", "14.3"),
+    "14.5 дюймов": ("14.4", "14.6"),
+    "15.6 дюйма": ("15.4", "15.8"),
+    "16 дюймов": ("15.9", "16.3"),
+    "17.3 дюйма": ("17.1", "17.5"),
+}
+DIAG_PRESET_LABELS = [DIAG_PRESET_TOP] + list(DIAG_PRESETS) + [DIAG_PRESET_ANY]
+
+TREE_COLUMNS = ("benefit", "price", "model", "year", "title", "diag", "ram",
+                "cpu", "gpu", "storage", "seller", "date")
+
+# варианты «насколько дешевле рынка» для вкладки «Топ выгодных»
+BENEFIT_CHOICES = ["любую выгоду", "от 3%", "от 5%", "от 10%",
+                   "от 15%", "от 20%", "от 30%"]
+BENEFIT_MAP = {label: 0.0 if "любую" in label else int(label.split("%")[0].split()[-1])
+               for label in BENEFIT_CHOICES}
+
+
+class App(ctk.CTk):
+    """Главное окно программы."""
+
+    def __init__(self):
+        super().__init__()
+        ctk.set_appearance_mode("dark")
+        ctk.set_default_color_theme("blue")
+
+        self.title("Avito Hunter — поиск выгодных ноутбуков")
+        self.geometry("1460x880")
+        self.minsize(1150, 700)
+        # иконка окна
+        try:
+            if os.path.exists(ICON_PATH):
+                self._icon_img = ImageTk.PhotoImage(Image.open(ICON_PATH))
+                self.iconphoto(True, self._icon_img)
+        except Exception:
+            pass
+
+        self.client = AvitoClient()
+        self.listings: list[Listing] = []
+        self.stats: dict = {}
+        self._q: queue.Queue = queue.Queue()
+        self._search_thread = None
+        self._cancel = threading.Event()
+        self._enrich_cancel = threading.Event()
+        self._enriching = False
+        self._resume = threading.Event()
+        self._last_search_params = None
+        self._photo_cache: dict[int, list] = {}   # id -> [PIL.Image]
+        self._photo_index: dict[int, int] = {}
+        self._current: Listing | None = None
+        self._sort_col = "benefit"
+        self._sort_rev = True
+        self._searching = False
+        self.favorites: dict[int, Listing] = {}
+
+        self._build_ui()
+        self._load_config()
+        self._update_model_choices()
+        self._load_favorites()
+        self._refresh_favorites()
+        self.bind("<Unmap>", self._on_root_unmap)
+        n = self._load_session_cookies()
+        if n:
+            self.lbl_status.configure(
+                text=f"Куки сессии Авито загружены ({n} шт.) ✓ — готов к поиску.")
+        self.after(120, self._poll_queue)
+
+    def _load_session_cookies(self) -> int:
+        """Загрузить куки сессии Авито из файла (если есть)."""
+        if os.path.exists(COOKIES_PATH):
+            return self.client.load_cookies(COOKIES_PATH)
+        return 0
+
+    # ------------------------------------------------------------- построение UI
+
+    def _build_ui(self):
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # ============ левая панель фильтров ============
+        left = ctk.CTkScrollableFrame(self, width=330, label_text="🔎 Фильтры поиска")
+        left.grid(row=0, column=0, sticky="nsw", padx=(10, 5), pady=10)
+
+        self.var_city = ctk.StringVar(value="Москва")
+        self.var_brand = ctk.StringVar(value="Lenovo")
+        self.var_series = ctk.StringVar(value="ThinkPad")
+        self.var_model = ctk.StringVar(value="")
+        self.var_pmin = ctk.StringVar(value="")
+        self.var_pmax = ctk.StringVar(value="")
+        self.var_dmin = ctk.StringVar(value="")
+        self.var_dmax = ctk.StringVar(value="")
+        self.var_diag_preset = ctk.StringVar(value=DIAG_PRESET_TOP)
+        self.var_ymin = ctk.StringVar(value="любой")
+        self.var_ymax = ctk.StringVar(value="любой")
+        self.var_ram = ctk.StringVar(value="Любая")
+        self.var_pages = ctk.StringVar(value="3")
+        self.var_private = ctk.BooleanVar(value=True)
+        self.var_photos = ctk.BooleanVar(value=False)
+        self.var_browser = ctk.BooleanVar(value=False)
+        self.var_min_benefit = ctk.StringVar(value="от 3%")
+        self.var_proxy = ctk.StringVar(value="")
+
+        def row(parent, text):
+            ctk.CTkLabel(parent, text=text, anchor="w").pack(fill="x", padx=8, pady=(10, 2))
+
+        row(left, "Город")
+        self.city_box = ctk.CTkComboBox(left, values=ALL_CITIES,
+                                        variable=self.var_city)
+        self.city_box.pack(fill="x", padx=8)
+        self.city_box.bind("<KeyRelease>", self._on_city_type)
+        self.city_box.bind("<Return>", lambda _e: self.start_search())
+        ctk.CTkLabel(left, text="Начни печатать — список отфильтруется. "
+                                "Можно вписать любой город.",
+                     anchor="w", font=ctk.CTkFont(size=11),
+                     text_color="#8a8a8a", wraplength=290).pack(fill="x", padx=10, pady=(2, 0))
+
+        row(left, "Бренд")
+        brand_menu = ctk.CTkOptionMenu(left, values=BRANDS, variable=self.var_brand,
+                                       command=self._on_brand_change)
+        brand_menu.pack(fill="x", padx=8)
+        self.brand_menu = brand_menu
+
+        row(left, "Серия (например ThinkPad)")
+        self.series_box = ctk.CTkComboBox(
+            left, values=SERIES_BY_BRAND.get("Lenovo", ["Любая"]),
+            variable=self.var_series, command=self._on_series_change)
+        self.series_box.pack(fill="x", padx=8)
+
+        row(left, "Модель (выбери из списка или впиши свою)")
+        model_row = ctk.CTkFrame(left, fg_color="transparent")
+        model_row.pack(fill="x", padx=8)
+        self.model_entry = ctk.CTkEntry(model_row, textvariable=self.var_model,
+                                        placeholder_text="Любой (все модели)")
+        self.model_entry.pack(side="left", fill="x", expand=True)
+        self.model_btn = ctk.CTkButton(model_row, text="▾", width=36,
+                                       height=30, command=self._toggle_model_picker)
+        self.model_btn.pack(side="left", padx=(4, 0))
+        self._model_picker = None
+        self._model_picker_values: list[str] = []
+
+        row(left, "Цена, ₽ (от — до)")
+        price_frame = ctk.CTkFrame(left, fg_color="transparent")
+        price_frame.pack(fill="x", padx=8)
+        ctk.CTkEntry(price_frame, textvariable=self.var_pmin, width=100,
+                     placeholder_text="от, ₽").pack(side="left", padx=(0, 4))
+        ctk.CTkEntry(price_frame, textvariable=self.var_pmax, width=100,
+                     placeholder_text="до, ₽").pack(side="left", padx=4)
+
+        row(left, "Диагональ экрана, дюйм (от — до)")
+        diag_frame = ctk.CTkFrame(left, fg_color="transparent")
+        diag_frame.pack(fill="x", padx=8)
+        self.dmin_entry = ctk.CTkEntry(diag_frame, textvariable=self.var_dmin,
+                                       width=100, placeholder_text="от, напр. 13.9")
+        self.dmin_entry.pack(side="left", padx=(0, 4))
+        self.dmax_entry = ctk.CTkEntry(diag_frame, textvariable=self.var_dmax,
+                                       width=100, placeholder_text="до, напр. 14.1")
+        self.dmax_entry.pack(side="left", padx=4)
+        for ent in (self.dmin_entry, self.dmax_entry):
+            ent.bind("<KeyRelease>", lambda _e: self._reset_diag_preset_label())
+        self.diag_menu = ctk.CTkOptionMenu(
+            left, values=DIAG_PRESET_LABELS, variable=self.var_diag_preset,
+            command=self._on_diag_preset, height=28,
+            font=ctk.CTkFont(size=12))
+        self.diag_menu.pack(fill="x", padx=8, pady=(4, 0))
+
+        row(left, "Год выпуска (от — до)")
+        year_frame = ctk.CTkFrame(left, fg_color="transparent")
+        year_frame.pack(fill="x", padx=8)
+        year_values = available_years()
+        ctk.CTkOptionMenu(year_frame, values=year_values, variable=self.var_ymin,
+                          width=100, height=28, font=ctk.CTkFont(size=12)).pack(
+            side="left", padx=(0, 4))
+        ctk.CTkOptionMenu(year_frame, values=year_values, variable=self.var_ymax,
+                          width=100, height=28, font=ctk.CTkFont(size=12)).pack(
+            side="left", padx=4)
+
+        row(left, "RAM, минимум (ГБ)")
+        ctk.CTkOptionMenu(left, values=["Любая", "4", "8", "16", "32", "64"],
+                          variable=self.var_ram).pack(fill="x", padx=8)
+
+        row(left, "Страниц поиска (по 50 объявлений)")
+        ctk.CTkOptionMenu(left, values=[str(i) for i in range(1, 11)],
+                          variable=self.var_pages).pack(fill="x", padx=8)
+
+        ctk.CTkCheckBox(left, text="Только частные продавцы",
+                        variable=self.var_private).pack(anchor="w", padx=10, pady=(14, 0))
+        ctk.CTkCheckBox(left, text="Только с фото",
+                        variable=self.var_photos).pack(anchor="w", padx=10, pady=(4, 0))
+        ctk.CTkCheckBox(left, text="Браузерный режим (если Авито блокирует)",
+                        variable=self.var_browser).pack(anchor="w", padx=10, pady=(4, 0))
+
+        ctk.CTkLabel(left, text="Прокси (обход блокировки IP)", anchor="w",
+                     font=ctk.CTkFont(size=12)).pack(fill="x", padx=10, pady=(12, 0))
+        ctk.CTkEntry(left, textvariable=self.var_proxy,
+                     placeholder_text="http://хост:порт  или  socks5://хост:порт").pack(
+            fill="x", padx=10, pady=(2, 0))
+        ctk.CTkLabel(left, text="Пусто = без прокси", anchor="w",
+                     font=ctk.CTkFont(size=11),
+                     text_color="#8a8a8a").pack(fill="x", padx=10)
+
+        self.btn_search = ctk.CTkButton(left, text="🔍 НАЙТИ ВЫГОДНЫЕ НОУТБУКИ",
+                                        height=44, font=ctk.CTkFont(size=15, weight="bold"),
+                                        command=self.start_search)
+        self.btn_search.pack(fill="x", padx=10, pady=(18, 6))
+
+        self.btn_stop = ctk.CTkButton(left, text="⏹ Стоп", height=32,
+                                      fg_color="#7a2d2d", hover_color="#934040",
+                                      command=self.stop_search, state="disabled")
+        self.btn_stop.pack(fill="x", padx=10, pady=(0, 4))
+
+        ctk.CTkButton(left, text="📄 Экспорт в CSV", height=32,
+                      fg_color="#3a3f4b", command=self.export_csv).pack(
+            fill="x", padx=10, pady=6)
+
+        ctk.CTkButton(left, text="📐 Уточнить характеристики с Авито (до 15)",
+                      height=32, fg_color="#3a3f4b",
+                      command=self.start_enrich_details).pack(
+            fill="x", padx=10, pady=(0, 6))
+
+        self.btn_login = ctk.CTkButton(
+            left, text="👤 Войти в Авито (обновить сессию)", height=36,
+            fg_color="#2e5d34", hover_color="#3a7342",
+            command=self.start_browser_login)
+        self.btn_login.pack(fill="x", padx=10, pady=(0, 4))
+        ctk.CTkLabel(left, text="Запросы идут с твоего аккаунта — "
+                                "Авито не блокирует",
+                     anchor="w", font=ctk.CTkFont(size=11),
+                     text_color="#8a8a8a", wraplength=290).pack(fill="x", padx=10)
+
+        ctk.CTkButton(left, text="🧹 Сбросить данные (для передачи другому)",
+                      height=30, fg_color="#5a2d2d", hover_color="#6e3a3a",
+                      command=self.reset_data).pack(fill="x", padx=10, pady=(8, 4))
+
+        ctk.CTkButton(left, text="❓ Как пользоваться", height=30,
+                      fg_color="#3a3f4b", command=self.show_help).pack(
+            fill="x", padx=10, pady=(0, 4))
+
+        self.lbl_stats = ctk.CTkLabel(left, text="", justify="left", anchor="w",
+                                      wraplength=290)
+        self.lbl_stats.pack(fill="x", padx=10, pady=10)
+
+        # ============ правая часть ============
+        right = ctk.CTkFrame(self, fg_color="transparent")
+        right.grid(row=0, column=1, sticky="nsew", padx=(5, 10), pady=10)
+        right.grid_columnconfigure(0, weight=1)
+        right.grid_rowconfigure(0, weight=1)
+        right.grid_rowconfigure(1, weight=0)
+
+        self.tabs = ctk.CTkTabview(right)
+        self.tabs.grid(row=0, column=0, sticky="nsew")
+        self.tabs.add("Все объявления")
+        self.tabs.add("🏆 Топ выгодных")
+
+        self._count_labels = {}
+        self.tree_all = self.tree_top = None
+        for name in ("Все объявления", "🏆 Топ выгодных"):
+            tab = self.tabs.tab(name)
+            tab.grid_columnconfigure(0, weight=1)
+            tab.grid_rowconfigure(0, weight=1)
+            tab.grid_rowconfigure(1, weight=0)
+            tab.grid_rowconfigure(2, weight=0)
+            tree = self._make_tree(tab)
+            tree.grid(row=0, column=0, sticky="nsew")
+            count_lbl = ctk.CTkLabel(tab, text="", anchor="w")
+            if name == "Все объявления":
+                self.tree_all = tree
+                count_lbl.grid(row=1, column=0, sticky="w", pady=(2, 0))
+            else:
+                self.tree_top = tree
+                # понятный переключатель «насколько дешевле рынка» для топа
+                bar = ctk.CTkFrame(tab, fg_color="transparent")
+                bar.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+                ctk.CTkLabel(bar, text="Показывать ноутбуки дешевле рынка минимум на:").pack(
+                    side="left", padx=(2, 8))
+                ctk.CTkOptionMenu(
+                    bar, values=BENEFIT_CHOICES, variable=self.var_min_benefit,
+                    width=140,
+                    command=lambda _v: self._refresh_tables()).pack(side="left")
+                ctk.CTkLabel(bar, text="(«дешевле рынка» = цена ниже средней "
+                                        "по такой же модели)",
+                             text_color="#8a8a8a").pack(side="left", padx=(8, 0))
+                count_lbl.grid(row=2, column=0, sticky="w", pady=(2, 0))
+            self._count_labels[name] = count_lbl
+
+        # ============ вкладка «Избранное» ============
+        self.tabs.add("⭐ Избранное")
+        tab_fav = self.tabs.tab("⭐ Избранное")
+        tab_fav.grid_columnconfigure(0, weight=1)
+        tab_fav.grid_rowconfigure(0, weight=3)
+        tab_fav.grid_rowconfigure(1, weight=0)
+        tab_fav.grid_rowconfigure(2, weight=2)
+
+        self.tree_fav = self._make_tree(tab_fav, selectmode="extended",
+                                        on_select=self._on_fav_select,
+                                        sortable=False)
+        self.tree_fav.grid(row=0, column=0, sticky="nsew")
+
+        fav_bar = ctk.CTkFrame(tab_fav, fg_color="transparent")
+        fav_bar.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        self.lbl_fav_count = ctk.CTkLabel(
+            fav_bar, text="⭐ Избранное — 0 шт.", anchor="w")
+        self.lbl_fav_count.pack(side="left", padx=(2, 8))
+        ctk.CTkButton(fav_bar, text="🗑 Убрать выбранные из избранного",
+                      height=28, fg_color="#5a2d2d", hover_color="#6e3a3a",
+                      command=self._remove_selected_favorites).pack(side="right")
+
+        self.cmp_tree = ttk.Treeview(tab_fav, show="headings", height=10)
+        self.cmp_tree.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+
+        # ============ детальная карточка ============
+        detail = ctk.CTkFrame(right, height=240)
+        detail.grid(row=1, column=0, sticky="sew", pady=(8, 0))
+        detail.grid_columnconfigure(1, weight=1)
+        detail.grid_rowconfigure(0, weight=1)
+
+        photo_frame = ctk.CTkFrame(detail, width=240, height=200, fg_color="#1c1c1c")
+        photo_frame.grid(row=0, column=0, sticky="nsw", padx=10, pady=10)
+        photo_frame.grid_propagate(False)
+        self.lbl_photo = ctk.CTkLabel(photo_frame, text="🖼\nфото", width=220, height=180)
+        self.lbl_photo.place(relx=0.5, rely=0.5, anchor="center")
+
+        nav_frame = ctk.CTkFrame(photo_frame, fg_color="transparent")
+        nav_frame.place(relx=0.5, rely=0.96, anchor="s")
+        ctk.CTkButton(nav_frame, text="‹", width=34, height=26,
+                      command=lambda: self._nav_photo(-1)).pack(side="left", padx=2)
+        ctk.CTkButton(nav_frame, text="›", width=34, height=26,
+                      command=lambda: self._nav_photo(1)).pack(side="left", padx=2)
+
+        info_frame = ctk.CTkFrame(detail, fg_color="transparent")
+        info_frame.grid(row=0, column=1, sticky="nsew", padx=(0, 10), pady=10)
+        info_frame.grid_columnconfigure(0, weight=1)
+        info_frame.grid_rowconfigure(0, weight=1)
+
+        self.txt_detail = ctk.CTkTextbox(info_frame, wrap="word", font=ctk.CTkFont(size=13))
+        self.txt_detail.grid(row=0, column=0, sticky="nsew")
+        self.txt_detail.configure(state="disabled")
+
+        btns = ctk.CTkFrame(info_frame, fg_color="transparent")
+        btns.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        ctk.CTkButton(btns, text="↗ Открыть на Авито", height=32,
+                      command=lambda: self._open_current()).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btns, text="🔗 Копировать ссылку", height=32,
+                      fg_color="#3a3f4b",
+                      command=lambda: self._copy_link()).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(btns, text="📥 Характеристики с Авито", height=32,
+                      fg_color="#3a3f4b",
+                      command=self.fetch_current_details).pack(side="left", padx=(0, 8))
+        self.btn_fav = ctk.CTkButton(btns, text="⭐ В избранное", height=32,
+                                     fg_color="#6b5a1e", hover_color="#857227",
+                                     command=self.toggle_current_favorite)
+        self.btn_fav.pack(side="left")
+
+        # ============ строка статуса ============
+        status = ctk.CTkFrame(self, fg_color="transparent")
+        status.grid(row=1, column=0, columnspan=2, sticky="ew", padx=12, pady=(0, 6))
+        status.grid_columnconfigure(0, weight=1)
+        self.lbl_status = ctk.CTkLabel(status, text="Готов к работе. Выбери фильтры и жми «Найти».",
+                                       anchor="w")
+        self.lbl_status.grid(row=0, column=0, sticky="ew")
+        self.btn_resume = ctk.CTkButton(
+            status, text="▶ Продолжить запросы", width=180, height=28,
+            fg_color="#2e5d34", hover_color="#3a7342",
+            command=self._on_resume_clicked, state="disabled")
+        self.btn_resume.grid(row=0, column=1, padx=(8, 0))
+
+        # ============ пульсирующая полоска внизу ============
+        self.progress = ctk.CTkProgressBar(self, height=6, corner_radius=0,
+                                           progress_color="#4f9cf9")
+        self.progress.grid(row=2, column=0, columnspan=2, sticky="ew")
+        self.progress.set(0)
+
+    def _make_tree(self, parent, selectmode="browse", on_select=None,
+                   sortable=True) -> ttk.Treeview:
+        style = ttk.Style(self)
+        style.theme_use("clam")
+        style.configure("Treeview", background="#242424", fieldbackground="#242424",
+                        foreground="#d8d8d8", borderwidth=0, rowheight=27,
+                        font=("Segoe UI", 10))
+        style.configure("Treeview.Heading", background="#2f2f2f",
+                        foreground="#ffffff", relief="flat", font=("Segoe UI", 10, "bold"))
+        style.map("Treeview", background=[("selected", "#1f5f8b")],
+                  foreground=[("selected", "#ffffff")])
+
+        headers = {
+            "benefit": ("Выгода", 80), "price": ("Цена ₽", 90),
+            "model": ("Модель", 130), "year": ("Год", 48),
+            "title": ("Название", 260), "diag": ("Экран", 110), "ram": ("RAM", 60),
+            "cpu": ("Процессор", 145), "gpu": ("Видеокарта", 115),
+            "storage": ("SSD", 70), "seller": ("Продавец", 140),
+            "date": ("Дата", 100),
+        }
+        tree = ttk.Treeview(parent, columns=TREE_COLUMNS, show="headings",
+                            selectmode=selectmode)
+        for col, (text, width) in headers.items():
+            cmd = (lambda c=col: self._sort_by(c)) if sortable else ""
+            tree.heading(col, text=text, command=cmd)
+            tree.column(col, width=width, anchor="w", stretch=(col == "title"))
+        for col in ("benefit", "price", "year", "diag", "ram", "storage"):
+            tree.column(col, anchor="center")
+        tree.tag_configure("hot", background="#173a2b", foreground="#7ee2a8")
+        tree.tag_configure("good", background="#1e2b3a", foreground="#9fc8ff")
+        tree.tag_configure("bad", background="#3a1b1b", foreground="#ff9d9d")
+        tree.bind("<<TreeviewSelect>>", on_select or self._on_select)
+        tree.bind("<Double-1>", lambda e: self._open_current())
+        tree.bind("<Return>", lambda e: self._open_current())
+        tree.bind("<Button-3>", self._on_tree_right_click)
+        return tree
+
+    # ------------------------------------------------------------- логика фильтров
+
+    def _on_brand_change(self, brand: str):
+        series = SERIES_BY_BRAND.get(brand, ["Любая"])
+        self.series_box.configure(values=series)
+        self.var_series.set("Любая")
+        self.var_model.set("")
+        self._update_model_choices()
+
+    def _on_series_change(self, _value=None):
+        self.var_model.set("")
+        self._update_model_choices()
+
+    def _update_model_choices(self):
+        """Обновить список моделей под выбранные бренд и серию."""
+        brand = self.var_brand.get()
+        series = self.var_series.get()
+        models = models_for(brand, series)
+        self._model_picker_values = (["Любой"] + models) if models else []
+        self._close_model_picker()
+
+    def _toggle_model_picker(self):
+        if self._model_picker is not None:
+            self._close_model_picker()
+        else:
+            self._open_model_picker()
+
+    def _open_model_picker(self):
+        """Сетка моделей в несколько колонок под полем «Модель»."""
+        values = self._model_picker_values
+        if not values:
+            return
+        cols = 3
+        btn_w, btn_h = 128, 28
+        has_any = values[0] == "Любой"
+        models = values[1:] if has_any else list(values)
+        rows = (len(models) + cols - 1) // cols + (1 if has_any else 0)
+        top = ctk.CTkToplevel(self)
+        top.overrideredirect(True)
+        top.configure(fg_color="#242424")
+        inner = ctk.CTkScrollableFrame(
+            top, fg_color="#242424",
+            width=cols * (btn_w + 8) + 8,
+            height=min(rows * (btn_h + 6) + 8, 340))
+        inner.pack(padx=2, pady=2)
+        row_offset = 0
+        if has_any:
+            ctk.CTkButton(
+                inner, text="Любой (все модели)", height=btn_h,
+                fg_color="#2e5d34", hover_color="#3a7342",
+                font=ctk.CTkFont(size=12, weight="bold"),
+                command=lambda: self._pick_model("Любой")
+            ).grid(row=0, column=0, columnspan=cols, sticky="ew", padx=3, pady=2)
+            row_offset = 1
+        for i, val in enumerate(models):
+            r, c = divmod(i, cols)
+            ctk.CTkButton(
+                inner, text=val, width=btn_w, height=btn_h,
+                fg_color="#3a3f4b", hover_color="#4a5262",
+                font=ctk.CTkFont(size=12),
+                command=lambda v=val: self._pick_model(v)
+            ).grid(row=r + row_offset, column=c, padx=3, pady=2, sticky="ew")
+        for c in range(cols):
+            inner.grid_columnconfigure(c, weight=1)
+
+        top.update_idletasks()
+        w = inner.winfo_reqwidth() + 6
+        h = inner.winfo_reqheight() + 6
+        x = self.model_entry.winfo_rootx()
+        y = self.model_entry.winfo_rooty() + self.model_entry.winfo_height() + 3
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        if x + w > screen_w:
+            x = max(0, screen_w - w)
+        if y + h > screen_h:
+            y = max(0, self.model_entry.winfo_rooty() - h - 3)
+        top.geometry(f"{w}x{h}+{x}+{y}")
+        top.bind("<Escape>", lambda _e: self._close_model_picker())
+        top.bind("<Button-1>", self._picker_click_outside)
+        top.focus_force()
+        top.grab_set()
+        self._model_picker = top
+
+    def _picker_click_outside(self, event):
+        top = self._model_picker
+        if top is None:
+            return
+        px, py = top.winfo_rootx(), top.winfo_rooty()
+        if not (px <= event.x_root <= px + top.winfo_width()
+                and py <= event.y_root <= py + top.winfo_height()):
+            self._close_model_picker()
+
+    def _pick_model(self, value: str):
+        self.var_model.set("" if value == "Любой" else value)
+        self._close_model_picker()
+
+    def _close_model_picker(self):
+        top = self._model_picker
+        self._model_picker = None
+        if top is not None:
+            try:
+                top.grab_release()
+                top.destroy()
+            except Exception:
+                pass
+
+    def _close_all_popups(self):
+        """Закрыть все открытые выпадающие списки."""
+        self._close_model_picker()
+        for widget in (getattr(self, "brand_menu", None),
+                       getattr(self, "series_box", None),
+                       getattr(self, "city_box", None)):
+            try:
+                if widget is not None and widget._dropdown_menu.is_open():
+                    widget._dropdown_menu.close()
+            except Exception:
+                pass
+
+    def _on_root_unmap(self, event):
+        # сворачивание/скрытие главного окна — убираем висящие попапы
+        if event.widget is self:
+            self._close_all_popups()
+
+    def _on_city_type(self, _event=None):
+        """Фильтрация списка городов по мере ввода."""
+        text = (self.var_city.get() or "").strip().lower()
+        if not text:
+            matches = ALL_CITIES[:60]
+        else:
+            matches = [c for c in ALL_CITIES if text in c.lower()]
+            if not matches:
+                # города нет в списке — оставляем как ввели (сработает
+                # транслитерация), показываем подсказку
+                matches = [self.var_city.get().strip()]
+        self.city_box.configure(values=matches[:60])
+
+    def _on_diag_preset(self, label: str):
+        """Выбор популярного размера экрана из выпадающего списка."""
+        if label == DIAG_PRESET_TOP:
+            return
+        if label == DIAG_PRESET_ANY:
+            self.var_dmin.set("")
+            self.var_dmax.set("")
+            return
+        rng = DIAG_PRESETS.get(label)
+        if rng:
+            self.var_dmin.set(rng[0])
+            self.var_dmax.set(rng[1])
+
+    def _reset_diag_preset_label(self):
+        """Ручной ввод в поля диагонали сбрасывает подпись пресета."""
+        if self.var_diag_preset.get() != DIAG_PRESET_TOP:
+            self.var_diag_preset.set(DIAG_PRESET_TOP)
+
+    def _build_query(self) -> str:
+        parts = []
+        brand = self.var_brand.get().strip()
+        series = self.var_series.get().strip()
+        model = self.var_model.get().strip()
+        if brand and brand != "Любой":
+            parts.append(brand)
+        if series and series not in ("Любая", ""):
+            parts.append(series)
+        if model and model[:5].lower() != "любой":
+            parts.append(model)
+        return " ".join(parts)
+
+    @staticmethod
+    def _to_int(s: str) -> int | None:
+        s = (s or "").strip().replace(" ", "")
+        if not s:
+            return None
+        try:
+            return int(float(s))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _to_float(s: str) -> float | None:
+        s = (s or "").strip().replace(" ", "").replace(",", ".")
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            return None
+
+    def _filters_pass(self, l: Listing) -> bool:
+        title = l.title.lower()
+        brand = self.var_brand.get().strip()
+        if brand and brand != "Любой":
+            aliases = BRAND_ALIASES.get(brand, (brand.lower(),))
+            if not any(a in title for a in aliases):
+                return False
+        series = self.var_series.get().strip()
+        if series and series not in ("Любая", ""):
+            if series.lower() not in title:
+                return False
+        model = self.var_model.get().strip()
+        if model and model[:5].lower() != "любой":
+            if model.lower() not in title and model.lower() not in l.description.lower():
+                return False
+        pmin, pmax = self._to_int(self.var_pmin.get()), self._to_int(self.var_pmax.get())
+        if pmin is not None and l.price < pmin:
+            return False
+        if pmax is not None and l.price > pmax:
+            return False
+        diag = l.specs.get("diagonal")
+        dmin, dmax = self._to_float(self.var_dmin.get()), self._to_float(self.var_dmax.get())
+        if (dmin is not None or dmax is not None) and diag is None:
+            return False
+        if dmin is not None and (diag or 0) < dmin:
+            return False
+        if dmax is not None and (diag or 0) > dmax:
+            return False
+        ymin, ymax = (self._to_int(self.var_ymin.get()),
+                      self._to_int(self.var_ymax.get()))
+        if ymin is not None or ymax is not None:
+            year = l.specs.get("year")
+            if year is None:
+                return False
+            if ymin is not None and year < ymin:
+                return False
+            if ymax is not None and year > ymax:
+                return False
+        ram_min = self._to_int(self.var_ram.get())
+        if ram_min is not None:
+            if not l.specs.get("ram") or l.specs["ram"] < ram_min:
+                return False
+        if self.var_photos.get() and not l.images:
+            return False
+        if self.var_private.get() and l.is_company:
+            return False
+        return True
+
+    def _filtered(self) -> list[Listing]:
+        return [l for l in self.listings if self._filters_pass(l)]
+
+    def _rejection_breakdown(self) -> list:
+        """Сколько объявлений проходит каждый включённый фильтр (для подсказок)."""
+        items = self.listings
+        rows = []
+        brand = self.var_brand.get().strip()
+        if brand and brand != "Любой":
+            aliases = BRAND_ALIASES.get(brand, (brand.lower(),))
+            n = sum(1 for l in items
+                    if any(a in l.title.lower() for a in aliases))
+            rows.append((f"бренд «{brand}»", n))
+        series = self.var_series.get().strip()
+        if series and series not in ("Любая", ""):
+            n = sum(1 for l in items if series.lower() in l.title.lower())
+            rows.append((f"серия «{series}»", n))
+        model = self.var_model.get().strip()
+        if model and model[:5].lower() != "любой":
+            n = sum(1 for l in items
+                    if model.lower() in l.title.lower()
+                    or model.lower() in l.description.lower())
+            rows.append((f"модель «{model}»", n))
+        pmin, pmax = (self._to_int(self.var_pmin.get()),
+                      self._to_int(self.var_pmax.get()))
+        if pmin is not None or pmax is not None:
+            n = sum(1 for l in items
+                    if (pmin is None or l.price >= pmin)
+                    and (pmax is None or l.price <= pmax))
+            rows.append(("диапазон цены", n))
+        dmin, dmax = (self._to_float(self.var_dmin.get()),
+                      self._to_float(self.var_dmax.get()))
+        if dmin is not None or dmax is not None:
+            n = sum(1 for l in items if l.specs.get("diagonal") is not None)
+            rows.append(("диагональ (у скольких вообще распознана)", n))
+        ymin, ymax = (self._to_int(self.var_ymin.get()),
+                      self._to_int(self.var_ymax.get()))
+        if ymin is not None or ymax is not None:
+            n = sum(1 for l in items if l.specs.get("year") is not None)
+            rows.append(("год выпуска (у скольких определён)", n))
+        ram_min = self._to_int(self.var_ram.get())
+        if ram_min is not None:
+            n = sum(1 for l in items if l.specs.get("ram"))
+            rows.append((f"RAM от {ram_min} ГБ", n))
+        if self.var_photos.get():
+            n = sum(1 for l in items if l.images)
+            rows.append(("наличие фото", n))
+        if self.var_private.get():
+            n = sum(1 for l in items if not l.is_company)
+            rows.append(("только частные продавцы", n))
+        return rows
+
+    # ------------------------------------------------------------- поиск
+
+    def start_search(self):
+        if self._searching:
+            return
+        city = self.var_city.get().strip()
+        if not city:
+            messagebox.showwarning("Город", "Введите название города")
+            return
+        pages = self._to_int(self.var_pages.get()) or 3
+        brand = self.var_brand.get().strip()
+        if brand == "Любой":
+            brand = ""
+        series = self.var_series.get().strip()
+        if series == "Любая":
+            series = ""
+        params = dict(
+            query=self._build_query(),
+            city=city,
+            brand=brand,
+            series=series,
+            price_min=self._to_int(self.var_pmin.get()),
+            price_max=self._to_int(self.var_pmax.get()),
+            pages=pages,
+            private_only=self.var_private.get(),
+            browser_mode=self.var_browser.get(),
+        )
+        self._save_config()
+        self._cancel.clear()
+        self._enrich_cancel.set()  # останавливаем старое фоновое уточнение
+        self._resume = threading.Event()
+        self._last_search_params = params
+        self._set_resume_enabled(False)
+        self._set_searching(True)
+        # применяем прокси (если задан); куки берём из файла только
+        # если в сессии их ещё нет (иначе используем более свежие)
+        self.client.set_proxy(self.var_proxy.get())
+        if not self.client.has_cookies():
+            self._load_session_cookies()
+        self._search_thread = threading.Thread(
+            target=self._search_worker, args=(params,), daemon=True)
+        self._search_thread.start()
+
+    def stop_search(self):
+        self._cancel.set()
+        self._enrich_cancel.set()
+        self.lbl_status.configure(text="Останавливаю…")
+
+    def _set_resume_enabled(self, on: bool):
+        btn = getattr(self, "btn_resume", None)
+        if btn is None:
+            return
+        try:
+            btn.configure(state="normal" if on else "disabled")
+        except Exception:
+            pass
+
+    def _on_resume_clicked(self):
+        """Кнопка «Продолжить запросы»: пропустить паузу или повторить поиск."""
+        if self._searching:
+            self._resume.set()
+            self._set_resume_enabled(False)
+            self.lbl_status.configure(text="Продолжаю без ожидания…")
+        elif self._last_search_params is not None:
+            self._set_resume_enabled(False)
+            self.start_search()
+
+    def _set_searching(self, on: bool):
+        self._searching = on
+        self.btn_search.configure(state="disabled" if on else "normal")
+        self.btn_stop.configure(state="normal" if on else "disabled")
+        if on:
+            self.progress.set(0)
+            self.progress.start()   # полоска пульсирует
+        else:
+            self.progress.stop()
+
+    def _search_worker(self, params: dict):
+        t0 = time.time()
+        try:
+            listings = self.client.search(
+                query=params["query"], city=params["city"],
+                price_min=params["price_min"], price_max=params["price_max"],
+                pages=params["pages"], private_only=params["private_only"],
+                browser_mode=params["browser_mode"],
+                progress=lambda msg, done, total: self._q.put(("progress", msg, done, total)),
+                cancel=self._cancel,
+                resume=self._resume,
+            )
+            if self._cancel.is_set():
+                self._q.put(("stopped",))
+                return
+            self._q.put(("status", "Анализирую рынок и считаю выгоду…"))
+            for l in listings:
+                l.specs = extract_specs(l.title, l.description)
+                l.model_key = model_key(l.title, params.get("brand", ""),
+                                        params.get("series", ""))
+                l.model_name = extract_model_display(l.title, l.description)
+                l.specs["year"] = extract_year(l.title, l.description,
+                                               l.specs, l.model_name)
+            # прогреваем кэш мощностей процессоров (technical.city)
+            self._q.put(("status", "Загружаю данные о процессорах…"))
+            try:
+                prefetch_for_listings(listings)
+            except Exception:
+                pass  # сайт недоступен — останется старый алгоритм
+            stats = analyze_market(listings)
+            # сохраняем обновлённые сессией куки (Авито их периодически меняет)
+            try:
+                if self.client.has_cookies():
+                    self.client.save_cookies(COOKIES_PATH)
+            except Exception:
+                pass
+            self._q.put(("done", listings, stats, time.time() - t0))
+        except AvitoError as exc:
+            self._q.put(("error", str(exc)))
+        except Exception as exc:  # noqa: BLE001
+            self._q.put(("error", f"Неожиданная ошибка: {exc}"))
+
+    # ------------------------------------------------------------- очередь событий
+
+    def _poll_queue(self):
+        try:
+            while True:
+                msg = self._q.get_nowait()
+                kind = msg[0]
+                if kind == "progress":
+                    _, text, done, total = msg
+                    self.lbl_status.configure(text=text)
+                    if "притормозил" in text:
+                        self._set_resume_enabled(True)
+                    elif self._searching:
+                        self._set_resume_enabled(False)
+                elif kind == "status":
+                    self.lbl_status.configure(text=msg[1])
+                elif kind == "done":
+                    _, listings, stats, elapsed = msg
+                    self._set_resume_enabled(False)
+                    self._finish_search(listings, stats, elapsed)
+                elif kind == "error":
+                    self._set_searching(False)
+                    self.progress.stop()
+                    self.progress.set(0)
+                    self.lbl_status.configure(text="Ошибка поиска")
+                    err_text = msg[1]
+                    if ("ограничил доступ" in err_text
+                            or "блокировку" in err_text):
+                        self._set_resume_enabled(True)
+                        err_text += ("\n\nМожно нажать «▶ Продолжить запросы» "
+                                     "внизу окна — поиск повторится.")
+                    messagebox.showerror("Ошибка", err_text)
+                elif kind == "stopped":
+                    self._set_searching(False)
+                    self.progress.stop()
+                    self.progress.set(0)
+                    self._set_resume_enabled(False)
+                    self.lbl_status.configure(text="Поиск остановлен")
+                elif kind == "photo":
+                    _, listing_id, images, index = msg
+                    self._show_photo(listing_id, images, index)
+                elif kind == "details":
+                    _, lid, details = msg
+                    l = (next((x for x in self.listings if x.id == lid), None)
+                         or self.favorites.get(lid))
+                    if l is not None and details:
+                        apply_item_details(l, details)
+                        if lid in self.favorites:
+                            self._save_favorites()
+                        self._update_row_cells(l)
+                        if self._current and self._current.id == lid:
+                            self._show_detail(lid)
+                        self.lbl_status.configure(
+                            text="Характеристики с Авито загружены ✓")
+                    else:
+                        self.lbl_status.configure(
+                            text="Не удалось загрузить характеристики "
+                                 "(Авито ограничил или страница недоступна)")
+                elif kind == "enrich_progress":
+                    if not self._searching:
+                        self.lbl_status.configure(text=msg[1])
+                elif kind == "enrich_item_done":
+                    l = (next((x for x in self.listings if x.id == msg[1]), None)
+                         or self.favorites.get(msg[1]))
+                    if l is not None:
+                        if int(l.id) in self.favorites:
+                            self._save_favorites()
+                        self._update_row_cells(l)
+                        if self._current and self._current.id == l.id:
+                            self._show_detail(l.id)
+                elif kind == "enrich_done":
+                    _, ok, total = msg
+                    self._enriching = False
+                    if not self._searching:
+                        self._set_searching(False)
+                        self.progress.stop()
+                        self.progress.set(1)
+                        self.after(1400, lambda: self.progress.set(0))
+                        self.lbl_status.configure(
+                            text=f"Готово: характеристики уточнены у {ok} "
+                                 f"из {total} объявлений.")
+                elif kind == "login_status":
+                    self.lbl_status.configure(text=msg[1])
+                elif kind == "login_ask_ready":
+                    self._show_login_dialog()
+                elif kind == "login_done":
+                    self._set_searching(False)
+                    if self._login_dialog:
+                        self._login_dialog.destroy()
+                        self._login_dialog = None
+                    n = msg[1]
+                    self._reload_session_cookies()
+                    self.lbl_status.configure(
+                        text=f"Сессия сохранена ({n} кук) ✓ — теперь поиск "
+                             f"идёт с твоего аккаунта Авито.")
+                    messagebox.showinfo(
+                        "Вход в Авито",
+                        f"Готово! Сессия сохранена ({n} кук).\n"
+                        f"Теперь все запросы программы идут с твоего аккаунта.")
+                elif kind == "login_error":
+                    self._set_searching(False)
+                    if self._login_dialog:
+                        self._login_dialog.destroy()
+                        self._login_dialog = None
+                    self.lbl_status.configure(text="Вход в Авито не завершён")
+                    messagebox.showerror("Вход в Авито", msg[1])
+        except queue.Empty:
+            pass
+        self.after(120, self._poll_queue)
+
+    def _finish_search(self, listings: list[Listing], stats: dict, elapsed: float):
+        self._set_searching(False)
+        self.progress.stop()
+        self.progress.set(1)   # мгновение полная полоска = «готово»
+        self.after(1400, lambda: self.progress.set(0))
+        self.listings = listings
+        self.stats = stats
+        self._photo_cache.clear()
+        self._photo_index.clear()
+        # связываем избранное со свежими объектами выдачи
+        changed = False
+        for l in listings:
+            if int(l.id) in self.favorites:
+                self.favorites[int(l.id)] = l
+                changed = True
+        if changed:
+            self._save_favorites()
+        self._refresh_favorites()
+        self._refresh_tables()
+        self._start_auto_enrich()
+        filtered = self._filtered()
+
+        if not listings:
+            self.lbl_status.configure(
+                text="Авито не нашёл объявлений по такому запросу.")
+            self._update_stats_label()
+            self._show_no_results_dialog(
+                f"Авито не нашёл ни одного объявления по запросу "
+                f"«{self._build_query()}».",
+                "Попробуй ослабить фильтры: расширить цену, упростить "
+                "модель, увеличить число страниц.",
+                breakdown=None)
+            return
+
+        if not filtered:
+            rows = self._rejection_breakdown()
+            self.lbl_status.configure(
+                text=f"Найдено {len(listings)}, но фильтры отсеяли всё — "
+                     f"ослабь фильтры.")
+            self._update_stats_label()
+            self._show_no_results_dialog(
+                f"Авито нашёл {len(listings)} объявлений, "
+                f"но твои фильтры отсеяли все.",
+                "Проверь фильтры цены, диагонали и «только частные».",
+                breakdown=rows)
+            return
+
+        self.lbl_status.configure(
+            text=f"Готово: {len(listings)} объявлений, под фильтры подошло "
+                 f"{len(filtered)} ({elapsed:.0f} сек).")
+        self._update_stats_label()
+
+    # ------------------------------------------------------------- таблицы
+
+    @staticmethod
+    def _fmt_price(p) -> str:
+        return f"{p:,}".replace(",", " ")
+
+    def _benefit_tag(self, dev: float) -> str:
+        if dev >= 15:
+            return "hot"
+        if dev >= 7:
+            return "good"
+        if dev <= -10:
+            return "bad"
+        return ""
+
+    def _refresh_tables(self):
+        for tree in (self.tree_all, self.tree_top):
+            tree.delete(*tree.get_children())
+
+        all_items = self._filtered()
+        benefit_min = BENEFIT_MAP.get(self.var_min_benefit.get(), 0.0)
+        top_items = [l for l in all_items if l.deviation >= benefit_min]
+        # при равной выгоде: мощнее процессор и лучше экран — выше
+        top_items.sort(key=lambda l: (
+            -round(l.deviation, 1),
+            -cpu_power(l.specs),
+            -(screen_score(l.specs) or 0),
+            -gpu_power(l.specs),
+            l.price,
+        ))
+        self._sort_list(all_items)
+
+        for tree, items in ((self.tree_all, all_items), (self.tree_top, top_items)):
+            for l in items:
+                tree.insert("", "end", iid=str(l.id),
+                            values=self._row_values(l),
+                            tags=(self._benefit_tag(l.deviation),))
+        self._count_labels["Все объявления"].configure(
+            text=f"Все объявления — {len(all_items)} шт.")
+        self._count_labels["🏆 Топ выгодных"].configure(
+            text=f"Топ выгодных — {len(top_items)} шт.")
+
+    @staticmethod
+    def _diag_cell(specs: dict) -> str:
+        s = specs or {}
+        if not s.get("diagonal"):
+            return "—"
+        cell = str(s["diagonal"]).replace(".0", "")
+        if s.get("matrix"):
+            cell += " " + str(s["matrix"]).upper()
+        if s.get("brightness"):
+            cell += f" {s['brightness']}н"
+        return cell
+
+    def _row_values(self, l: Listing) -> tuple:
+        s = l.specs or {}
+        return (
+            f"{l.deviation:+.1f}%" if l.market_price else "—",
+            self._fmt_price(l.price),
+            l.model_name or "—",
+            str(s["year"]) if s.get("year") else "—",
+            clean_display_title(l.title),
+            self._diag_cell(s),
+            str(s["ram"]) if s.get("ram") else "—",
+            s.get("cpu", "—"),
+            s.get("gpu", "—"),
+            str(s["storage"]) if s.get("storage") else "—",
+            l.seller_name or ("Частное лицо" if not l.is_company else "—"),
+            l.date_text,
+        )
+
+    def _update_row_cells(self, l: Listing):
+        """Обновить строку объявления во всех таблицах (после уточнения данных)."""
+        vals = self._row_values(l)
+        trees = [self.tree_all, self.tree_top]
+        fav_tree = getattr(self, "tree_fav", None)
+        if fav_tree is not None:
+            trees.append(fav_tree)
+        for tree in trees:
+            iid = str(l.id)
+            try:
+                if tree.exists(iid):
+                    for col, v in zip(TREE_COLUMNS, vals):
+                        tree.set(iid, col, v)
+            except Exception:
+                pass
+
+    def _sort_list(self, items: list[Listing]):
+        col = self._sort_col
+        if col == "benefit":
+            # при равной выгоде: выше ноут с мощнее процессором,
+            # затем — с лучшим экраном, затем — с лучшей видеокартой,
+            # затем дешевле
+            items.sort(key=lambda l: (
+                -round(l.deviation, 1),
+                -cpu_power(l.specs),
+                -(screen_score(l.specs) or 0),
+                -gpu_power(l.specs),
+                l.price,
+            ), reverse=False)
+            return
+        key_map = {
+            "price": lambda l: l.price,
+            "model": lambda l: l.model_name.lower(),
+            "year": lambda l: l.specs.get("year") or 0,
+            "title": lambda l: l.title.lower(),
+            "diag": lambda l: l.specs.get("diagonal") or 0,
+            "ram": lambda l: l.specs.get("ram") or 0,
+            "storage": lambda l: l.specs.get("storage") or 0,
+            "cpu": lambda l: cpu_power(l.specs),
+            "gpu": lambda l: gpu_power(l.specs),
+            "seller": lambda l: l.seller_name.lower(),
+            "date": lambda l: l.date_text,
+        }
+        items.sort(key=key_map.get(col, lambda l: l.price), reverse=self._sort_rev)
+
+    def _sort_by(self, col: str):
+        if self._sort_col == col:
+            self._sort_rev = not self._sort_rev
+        else:
+            self._sort_col = col
+            self._sort_rev = col in ("benefit", "price", "cpu", "gpu")
+        self._refresh_tables()
+
+    def _update_stats_label(self):
+        s = self.stats
+        if not s:
+            self.lbl_stats.configure(text="")
+            return
+        self.lbl_stats.configure(text=(
+            f"📊 Статистика рынка:\n"
+            f"Объявлений: {s['total']}\n"
+            f"Распознано моделей: {s['groups']}\n"
+            f"Медианная цена: {self._fmt_price(s['global_median'])} ₽\n"
+            f"Средняя цена: {self._fmt_price(s['avg_price'])} ₽\n"
+            f"Разброс: {self._fmt_price(s['min_price'])} — "
+            f"{self._fmt_price(s['max_price'])} ₽"
+        ))
+
+    # ------------------------------------------------------------- детали
+
+    def _on_select(self, _event=None):
+        for tree in (self.tree_all, self.tree_top):
+            sel = tree.selection()
+            if sel:
+                self._show_detail(int(sel[0]))
+                return
+
+    def _show_detail(self, listing_id: int):
+        l = next((x for x in self.listings if x.id == listing_id), None)
+        if not l:
+            return
+        self._current = l
+        self._update_fav_button()
+        lines = [
+            f"📌 {clean_display_title(l.title)}",
+            "",
+            f"💵 Цена: {self._fmt_price(l.price)} ₽"
+            + (f"   (было {self._fmt_price(l.old_price)} ₽, −{l.discount_percent}%)"
+               if l.old_price and l.discount_percent else ""),
+        ]
+        if l.market_price:
+            arrow = "🔻 дешевле рынка" if l.deviation > 0 else "🔺 дороже рынка"
+            lines.append(
+                f"📉 Выгода: {l.deviation:+.1f}% {arrow} — "
+                f"рыночная цена этой модели ~{self._fmt_price(l.market_price)} ₽ "
+                f"(по {l.group_count} похожим объявлениям)")
+        lines += [
+            "",
+            f"⚙️ Характеристики: {l.specs_text()}",
+            "",
+            f"📝 Описание: {l.description if l.description else 'нет описания'}",
+            "",
+            f"📍 {l.location} — {l.address}" if l.location or l.address else "📍 Город не указан (возможно, доставка)",
+            f"🕒 {l.date_text}" if l.date_text else "",
+            f"👤 Продавец: {l.seller_name or 'не указан'}"
+            + (" (компания)" if l.is_company else " (частное лицо)")
+            + (f", рейтинг {l.seller_rating}, отзывов {l.seller_reviews}"
+               if l.seller_rating is not None else ""),
+        ]
+        self.txt_detail.configure(state="normal")
+        self.txt_detail.delete("1.0", "end")
+        self.txt_detail.insert("1.0", "\n".join(lines))
+        self.txt_detail.configure(state="disabled")
+
+        # фото
+        self._clear_photo("🖼\nфото")
+        if l.id not in self._photo_cache:
+            # ограничиваем кэш фото, чтобы не жрал память
+            if len(self._photo_cache) >= 20:
+                oldest = next(iter(self._photo_cache))
+                self._photo_cache.pop(oldest, None)
+                self._photo_index.pop(oldest, None)
+            self._photo_cache[l.id] = []
+        if l.images and not self._photo_cache[l.id]:
+            threading.Thread(target=self._photo_worker, args=(l,), daemon=True).start()
+        elif self._photo_cache[l.id]:
+            self._show_photo(l.id, self._photo_cache[l.id], 0)
+
+    def _photo_worker(self, l: Listing):
+        images = []
+        for url in l.images[:5]:
+            data = self.client.download_image(url)
+            if data:
+                try:
+                    img = Image.open(BytesIO(data))
+                    img.thumbnail((440, 440))
+                    images.append(img)
+                except Exception:
+                    continue
+        self._q.put(("photo", l.id, images, 0))
+
+    def _clear_photo(self, text: str = "🖼\nфото"):
+        """Сбросить фото в карточке (обход бага CTkLabel с удалённым image)."""
+        try:
+            self.lbl_photo._label.configure(image="")
+        except Exception:
+            pass
+        try:
+            self.lbl_photo.configure(image=None, text=text)
+        except Exception:
+            pass
+
+    def _show_photo(self, listing_id: int, images: list, index: int):
+        if not images:
+            self._clear_photo("нет фото")
+            return
+        self._photo_cache[listing_id] = images
+        index = index % len(images)
+        self._photo_index[listing_id] = index
+        img = images[index]
+        try:
+            self.lbl_photo._label.configure(image="")
+        except Exception:
+            pass
+        self._photo_image = ctk.CTkImage(light_image=img, dark_image=img, size=(260, 220))
+        self.lbl_photo.configure(image=self._photo_image, text="")
+
+    def _nav_photo(self, step: int):
+        if not self._current:
+            return
+        l = self._current
+        images = self._photo_cache.get(l.id) or []
+        if not images:
+            return
+        idx = self._photo_index.get(l.id, 0) + step
+        self._show_photo(l.id, images, idx)
+
+    def _open_current(self):
+        if self._current:
+            webbrowser.open(self._current.url)
+
+    def _copy_link(self):
+        if not self._current:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._current.url)
+        self.lbl_status.configure(text="Ссылка скопирована в буфер обмена")
+
+    # ------------------------------------------------------------- экспорт
+
+    def export_csv(self):
+        items = self._filtered()
+        if not items:
+            messagebox.showinfo("Экспорт", "Сначала выполните поиск")
+            return
+        path = filedialog.asksaveasfilename(
+            defaultextension=".csv",
+            filetypes=[("CSV файл", "*.csv")],
+            initialfile="avito_notebooks.csv")
+        if not path:
+            return
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f, delimiter=";")
+                w.writerow([
+                    "Выгода %", "Цена", "Старая цена", "Модель", "Название", "Ссылка",
+                    "Диагональ", "RAM", "SSD", "Процессор", "Видеокарта",
+                    "Разрешение", "Продавец", "Компания", "Рейтинг", "Отзывы",
+                    "Город", "Адрес", "Дата", "Описание",
+                ])
+                for l in items:
+                    s = l.specs
+                    w.writerow([
+                        f"{l.deviation:+.1f}" if l.market_price else "",
+                        l.price, l.old_price or "", l.model_name or "", l.title, l.url,
+                        s.get("diagonal", ""), s.get("ram", ""),
+                        s.get("storage", ""), s.get("cpu", ""), s.get("gpu", ""),
+                        s.get("resolution", ""),
+                        l.seller_name, "да" if l.is_company else "нет",
+                        l.seller_rating or "", l.seller_reviews or "",
+                        l.location, l.address, l.date_text, l.description,
+                    ])
+            self.lbl_status.configure(text=f"Экспортировано {len(items)} объявлений → {path}")
+            messagebox.showinfo("Экспорт", f"Сохранено: {path}")
+        except OSError as exc:
+            messagebox.showerror("Экспорт", f"Не удалось сохранить файл: {exc}")
+
+    def _show_no_results_dialog(self, head: str, hint: str, breakdown=None):
+        """Диалог «ничего не нашлось» с предложением прошлых поколений."""
+        model = self.var_model.get().strip()
+        alts = model_alternatives(model) if model else []
+
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Ничего не нашлось")
+        dlg.geometry("620x460")
+        dlg.attributes("-topmost", True)
+        frame = ctk.CTkScrollableFrame(dlg, fg_color="transparent")
+        frame.pack(fill="both", expand=True, padx=12, pady=12)
+
+        ctk.CTkLabel(frame, text=head, font=ctk.CTkFont(size=14, weight="bold"),
+                     wraplength=560, justify="left").pack(anchor="w", pady=(0, 4))
+        ctk.CTkLabel(frame, text=hint, wraplength=560, justify="left",
+                     text_color="#9a9a9a").pack(anchor="w", pady=(0, 8))
+
+        if alts:
+            ctk.CTkLabel(
+                frame,
+                text="Может, глянуть прошлые поколения этой модели?",
+                font=ctk.CTkFont(size=13, weight="bold"),
+                text_color="#7ee2a8").pack(anchor="w", pady=(6, 4))
+            for alt in alts:
+                ctk.CTkButton(
+                    frame, text=f"🔎 Искать «{alt}»", height=36,
+                    fg_color="#2e5d34", hover_color="#3a7342",
+                    command=lambda a=alt: self._search_alternative(dlg, a)
+                ).pack(fill="x", pady=3)
+            ctk.CTkLabel(frame, text="").pack()
+
+        if breakdown:
+            def show_breakdown():
+                lines = ["Сколько объявлений проходит каждый фильтр:"]
+                for name, n in breakdown:
+                    lines.append(f"  • {name}: {n}")
+                messagebox.showinfo("Разбор фильтров", "\n".join(lines))
+            ctk.CTkButton(
+                frame, text="Почему так вышло? (разбор фильтров)", height=32,
+                fg_color="#3a3f4b", command=show_breakdown).pack(fill="x", pady=3)
+
+        ctk.CTkButton(frame, text="Закрыть", height=32,
+                      fg_color="#5a2d2d", hover_color="#6e3a3a",
+                      command=dlg.destroy).pack(fill="x", pady=(8, 0))
+
+    def _search_alternative(self, dlg, new_model: str):
+        """Подставить прошлое поколение модели и сразу искать."""
+        dlg.destroy()
+        self.var_model.set(new_model)
+        self.start_search()
+
+    # ------------------------------------------------------------- избранное
+
+    def _load_favorites(self):
+        try:
+            with open(FAVORITES_PATH, encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        items = data if isinstance(data, list) else data.get("items", [])
+        valid = set(Listing.__dataclass_fields__.keys())
+        for d in items:
+            if not isinstance(d, dict):
+                continue
+            try:
+                l = Listing(**{k: v for k, v in d.items() if k in valid})
+                self.favorites[int(l.id)] = l
+            except Exception:
+                continue
+
+    def _save_favorites(self):
+        try:
+            data = [asdict(l) for l in self.favorites.values()]
+            with open(FAVORITES_PATH, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+        except Exception:
+            pass
+
+    def _refresh_favorites(self):
+        tree = getattr(self, "tree_fav", None)
+        if tree is None:
+            return
+        tree.delete(*tree.get_children())
+        items = list(self.favorites.values())
+        items.sort(key=lambda l: (-(l.deviation or 0), l.price))
+        for l in items:
+            try:
+                tree.insert("", "end", iid=str(l.id),
+                            values=self._row_values(l),
+                            tags=(self._benefit_tag(l.deviation),))
+            except Exception:
+                continue
+        lbl = getattr(self, "lbl_fav_count", None)
+        if lbl is not None:
+            lbl.configure(text=f"⭐ Избранное — {len(items)} шт. "
+                               f"(выбери 2–4 объявления через Ctrl+клик — "
+                               f"появится сравнение)")
+        self._update_comparison()
+
+    def _update_fav_button(self):
+        btn = getattr(self, "btn_fav", None)
+        if btn is None:
+            return
+        l = self._current
+        if l and int(l.id) in self.favorites:
+            btn.configure(text="💔 Убрать из избранного")
+        else:
+            btn.configure(text="⭐ В избранное")
+
+    def _add_favorite(self, l: Listing):
+        self.favorites[int(l.id)] = l
+        self._save_favorites()
+        self._refresh_favorites()
+        self._update_fav_button()
+        self.lbl_status.configure(
+            text="Добавлено в избранное ⭐ (вкладка «Избранное»).")
+
+    def _remove_favorite(self, lid: int):
+        self.favorites.pop(int(lid), None)
+        self._save_favorites()
+        self._refresh_favorites()
+        self._update_fav_button()
+        self.lbl_status.configure(text="Убрано из избранного.")
+
+    def toggle_current_favorite(self):
+        l = self._current
+        if not l:
+            return
+        if int(l.id) in self.favorites:
+            self._remove_favorite(l.id)
+        else:
+            self._add_favorite(l)
+
+    def _remove_selected_favorites(self):
+        sel = [int(i) for i in self.tree_fav.selection()
+               if int(i) in self.favorites]
+        if not sel:
+            return
+        for lid in sel:
+            self.favorites.pop(lid, None)
+        self._save_favorites()
+        self._refresh_favorites()
+        self._update_fav_button()
+        self.lbl_status.configure(text=f"Убрано из избранного: {len(sel)}")
+
+    def _on_tree_right_click(self, event):
+        tree = event.widget
+        try:
+            iid = tree.identify_row(event.y)
+        except Exception:
+            return
+        if not iid:
+            return
+        try:
+            lid = int(iid)
+        except ValueError:
+            return
+        l = self.favorites.get(lid) or next(
+            (x for x in self.listings if x.id == lid), None)
+        if l is None:
+            return
+        menu = Menu(self, tearoff=0)
+        if lid in self.favorites:
+            menu.add_command(label="💔 Убрать из избранного",
+                             command=lambda: self._remove_favorite(lid))
+        else:
+            menu.add_command(label="⭐ В избранное",
+                             command=lambda: self._add_favorite(l))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _on_fav_select(self, _event=None):
+        sel = self.tree_fav.selection()
+        if sel:
+            first = next((int(i) for i in sel if int(i) in self.favorites),
+                         None)
+            if first is not None:
+                try:
+                    self._show_detail(first)
+                except Exception:
+                    pass
+        self._update_comparison()
+
+    @staticmethod
+    def _best_marks(values, mode="max"):
+        pairs = [(v, i) for i, v in enumerate(values) if v is not None]
+        if not pairs:
+            return set()
+        best = min(pairs)[0] if mode == "min" else max(pairs)[0]
+        return {i for v, i in pairs if v == best}
+
+    def _update_comparison(self):
+        tree = getattr(self, "cmp_tree", None)
+        if tree is None:
+            return
+        try:
+            ids = [int(i) for i in self.tree_fav.selection()
+                   if int(i) in self.favorites]
+        except Exception:
+            ids = []
+        items = [self.favorites[i] for i in ids if i in self.favorites][:4]
+        tree.delete(*tree.get_children())
+        if len(items) < 2:
+            cols = ("hint",)
+            tree.configure(columns=cols, displaycolumns=cols)
+            tree.heading("hint", text="Выбери 2–4 объявления в избранном "
+                                      "(Ctrl+клик по строкам) — здесь "
+                                      "появится сравнение характеристик")
+            tree.column("hint", width=600, anchor="w", stretch=True)
+            return
+
+        cols = ["attr"] + [f"c{i}" for i in range(len(items))]
+        tree.configure(columns=cols, displaycolumns=cols)
+        tree.heading("attr", text="Характеристика")
+        tree.column("attr", width=160, anchor="w", stretch=False)
+        for i, l in enumerate(items):
+            name = (l.model_name or clean_display_title(l.title))[:22]
+            tree.heading(f"c{i}", text=f"{i + 1}. {name}")
+            tree.column(f"c{i}", width=200, anchor="w", stretch=True)
+
+        specs = [l.specs or {} for l in items]
+        fmt = self._fmt_price
+
+        def fmtv(v, suf=""):
+            return f"{v}{suf}" if v else "—"
+
+        prices = [l.price for l in items]
+        devs = [round(l.deviation, 1) if l.market_price else None for l in items]
+        mats = [screen_score({"matrix": s.get("matrix")})
+                if s.get("matrix") else None for s in specs]
+        cpus = [cpu_power(s) if s.get("cpu") else None for s in specs]
+        gpus = [gpu_power(s) if s.get("gpu") else None for s in specs]
+
+        rows = [
+            ("Цена", [f"{fmt(l.price)} ₽" for l in items],
+             self._best_marks(prices, "min")),
+            ("Выгода (дешевле рынка)",
+             [f"{l.deviation:+.1f}%" if l.market_price else "—" for l in items],
+             self._best_marks(devs, "max")),
+            ("Рыночная цена",
+             [f"{fmt(l.market_price)} ₽" if l.market_price else "—"
+              for l in items], set()),
+            ("Модель", [l.model_name or "—" for l in items], set()),
+            ("Год", [str(s.get("year") or "—") for s in specs], set()),
+            ("Диагональ",
+             [f"{s['diagonal']}\"" if s.get("diagonal") else "—"
+              for s in specs], set()),
+            ("Матрица",
+             [str(s["matrix"]).upper() if s.get("matrix") else "—"
+              for s in specs], self._best_marks(mats, "max")),
+            ("Яркость", [fmtv(s.get("brightness"), " нит") for s in specs],
+             self._best_marks([s.get("brightness") for s in specs], "max")),
+            ("Разрешение", [s.get("resolution") or "—" for s in specs], set()),
+            ("Процессор", [s.get("cpu") or "—" for s in specs],
+             self._best_marks(cpus if any(cpus) else [], "max")),
+            ("RAM", [fmtv(s.get("ram"), " ГБ") for s in specs],
+             self._best_marks([s.get("ram") for s in specs], "max")),
+            ("Накопитель", [fmtv(s.get("storage"), " ГБ") for s in specs],
+             self._best_marks([s.get("storage") for s in specs], "max")),
+            ("Видеокарта", [s.get("gpu") or "—" for s in specs],
+             self._best_marks(gpus if any(gpus) else [], "max")),
+            ("Продавец",
+             [(l.seller_name or "—")
+              + (" (компания)" if l.is_company else " (частное)")
+              for l in items], set()),
+            ("Дата", [l.date_text or "—" for l in items], set()),
+        ]
+        for label, vals, best in rows:
+            shown = []
+            for i, v in enumerate(vals):
+                if i in best and 0 < len(best) < len(items):
+                    shown.append("★ " + v)
+                else:
+                    shown.append(v)
+            tree.insert("", "end", values=[label] + shown)
+
+    # ------------------------------------------- уточнение характеристик с Авито
+
+    def fetch_current_details(self):
+        """Загрузить полные характеристики выбранного объявления."""
+        l = self._current
+        if not l:
+            return
+        self.lbl_status.configure(text="Загружаю характеристики с Авито…")
+        threading.Thread(target=self._details_worker, args=(l,),
+                         daemon=True).start()
+
+    def _details_worker(self, l):
+        details = self.client.fetch_item_details(l.url)
+        self._q.put(("details", l.id, details))
+
+    def start_enrich_details(self):
+        """Уточнить характеристики у объявлений, где их не хватает (до 15)."""
+        if self._searching:
+            return
+        if not self.listings:
+            messagebox.showinfo("Характеристики", "Сначала выполните поиск.")
+            return
+        targets = [l for l in self._filtered()
+                   if not (l.specs or {}).get("cpu")
+                   or not (l.specs or {}).get("gpu")
+                   or not (l.specs or {}).get("diagonal")][:15]
+        if not targets:
+            messagebox.showinfo(
+                "Характеристики",
+                "У всех объявлений в текущем списке процессор, видеокарта "
+                "и диагональ уже известны.")
+            return
+        self._enrich_cancel.set()
+        self._cancel.clear()
+        self._set_searching(True)
+        threading.Thread(target=self._enrich_worker,
+                         args=(targets, self._cancel), daemon=True).start()
+
+    def _start_auto_enrich(self):
+        """Автоматически уточнить характеристики для объявлений, где их нет."""
+        targets = [l for l in self.listings
+                   if not (l.specs or {}).get("cpu")
+                   or not (l.specs or {}).get("gpu")
+                   or not (l.specs or {}).get("diagonal")]
+        targets.sort(key=lambda l: (-(l.deviation or 0), l.price))
+        if not targets:
+            return
+        self._enrich_cancel = threading.Event()
+        self._enriching = True
+        self.btn_stop.configure(state="normal")
+        threading.Thread(target=self._enrich_worker,
+                         args=(targets, self._enrich_cancel), daemon=True).start()
+
+    def _enrich_worker(self, targets, cancel_event=None):
+        cancel = cancel_event or self._cancel
+        ok = 0
+        fails = 0
+        for i, l in enumerate(targets, 1):
+            if cancel.is_set():
+                break
+            self._q.put(("enrich_progress",
+                         f"📐 Уточняю характеристики {i}/{len(targets)}: "
+                         f"{clean_display_title(l.title)[:40]}…",
+                         i - 1, len(targets)))
+            details = self.client.fetch_item_details(l.url)
+            if details is None:
+                fails += 1
+                if fails >= 2:
+                    break  # Авито притормозил — прекращаем фоновое уточнение
+                continue
+            fails = 0
+            apply_item_details(l, details)
+            if ((l.specs or {}).get("diagonal")
+                    or (l.specs or {}).get("gpu")
+                    or (l.specs or {}).get("cpu")):
+                ok += 1
+            self._q.put(("enrich_item_done", l.id))
+        self._q.put(("enrich_done", ok, len(targets)))
+
+    # ------------------------------------------------------------- вход в Авито
+
+    def start_browser_login(self):
+        """Выбор браузера и вход в Авито с сохранением сессии."""
+        if self._searching:
+            return
+        installed = browser_registry.detect_installed()
+        if not installed:
+            messagebox.showerror(
+                "Вход в Авито",
+                "Не найден ни один поддерживаемый браузер.\n"
+                "Поддерживаются: Chrome, Chromium, Vivaldi, Brave, Edge, "
+                "Яндекс Браузер, Opera, Firefox.")
+            return
+        self._show_browser_chooser(installed)
+
+    def _show_browser_chooser(self, installed):
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Вход в Авито — выбор браузера")
+        dlg.geometry(f"460x{160 + 46 * len(installed)}")
+        dlg.attributes("-topmost", True)
+        ctk.CTkLabel(dlg, text="В каком браузере войти в Авито?",
+                     font=ctk.CTkFont(size=15, weight="bold")).pack(
+            padx=20, pady=(16, 4))
+        ctk.CTkLabel(dlg, text="Для Chrome и подобных браузер их нужно закрыть.\n"
+                               "Firefox можно не закрывать — возьмём сессию из него.",
+                     font=ctk.CTkFont(size=12), text_color="#9a9a9a",
+                     justify="center").pack(padx=20, pady=(0, 8))
+        for b in installed:
+            suffix = "  ·  взять сессию из профиля" if b.family == "firefox" else ""
+            ctk.CTkButton(
+                dlg, text=f"{b.title}{suffix}", height=36,
+                command=lambda br=b: self._choose_browser(dlg, br)
+            ).pack(fill="x", padx=24, pady=3)
+        ctk.CTkButton(dlg, text="Отмена", height=28, fg_color="#3a3f4b",
+                      command=dlg.destroy).pack(padx=24, pady=(8, 12))
+
+    def _choose_browser(self, dlg, browser):
+        dlg.destroy()
+        if browser.family == "chromium":
+            self._begin_chromium_login(browser)
+        else:
+            self._begin_firefox_login(browser)
+
+    # -------------------------------------------------- Chromium-семейство
+
+    def _begin_chromium_login(self, browser):
+        if browser.is_running():
+            messagebox.showinfo(
+                "Вход в Авито",
+                f"Сначала закрой {browser.title} (все его окна), "
+                "затем нажми «Войти в Авито» ещё раз.\n\n"
+                "Так куки твоей сессии будут актуальными.")
+            return
+        profile = browser.config_dir()
+        if not profile:
+            messagebox.showinfo(
+                "Вход в Авито",
+                f"Профиль {browser.title} не найден.\n"
+                f"Запусти {browser.title} хотя бы раз и повтори.")
+            return
+        self._login_browser = browser
+        self._login_browser_title = browser.title
+        self._login_ready = threading.Event()
+        self._login_dialog = None
+        self._cancel.clear()
+        self._set_searching(True)
+        threading.Thread(target=self._login_worker, args=(browser, profile),
+                         daemon=True).start()
+
+    def _login_worker(self, browser, profile_src):
+        browser_proc = None
+        profile_tmp = None
+        try:
+            self._q.put(("login_status",
+                         f"Готовлю {browser.title} для входа в Авито…"))
+            exe = browser.find_binary()
+            if not exe:
+                self._q.put(("login_error",
+                             f"{browser.title} не найден в системе."))
+                return
+            if not os.path.isdir(profile_src):
+                self._q.put(("login_error",
+                             f"Профиль {browser.title} не найден: {profile_src}"))
+                return
+            profile_tmp = os.path.join(tempfile.gettempdir(),
+                                       f"avito-hunter-{browser.key}-copy")
+            if os.path.exists(profile_tmp):
+                shutil.rmtree(profile_tmp, ignore_errors=True)
+            shutil.copytree(profile_src, profile_tmp,
+                            ignore=shutil.ignore_patterns(
+                                "Cache", "Code Cache", "GPUCache",
+                                "Service Worker", "DawnCache", "GrShaderCache",
+                                "Crashpad", "component_crx_cache",
+                                "BrowserMetrics", "CertificateRevocation",
+                                "Sessions", "Current Session", "Last Session",
+                                "Current Tabs", "Last Tabs"))
+            if os.name != "nt":
+                subprocess.run(["pkill", "-f", "remote-debugging-port=9222"])
+            time.sleep(1)
+            browser_proc = subprocess.Popen(
+                [exe, "--remote-debugging-port=9222",
+                 f"--user-data-dir={profile_tmp}", "--no-first-run",
+                 "about:blank"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            ready = False
+            for _ in range(60):
+                try:
+                    requests.get("http://127.0.0.1:9222/json/version", timeout=2)
+                    ready = True
+                    break
+                except Exception:
+                    time.sleep(0.5)
+            if not ready:
+                self._q.put(("login_error",
+                             f"Не удалось запустить {browser.title}."))
+                return
+
+            from playwright.sync_api import sync_playwright
+            pw = sync_playwright().start()
+            cdp = pw.chromium.connect_over_cdp("http://127.0.0.1:9222")
+            try:
+                page = cdp.contexts[0].new_page()
+                page.goto("https://www.avito.ru/", wait_until="domcontentloaded",
+                          timeout=60000)
+                page.wait_for_timeout(3000)
+                self._q.put(("login_status",
+                             "Войди в Авито в открывшемся окне и нажми «Готово»."))
+                self._q.put(("login_ask_ready",))
+                deadline = time.time() + 600  # 10 минут на вход
+                while time.time() < deadline and not self._login_ready.is_set():
+                    if self._cancel.is_set():
+                        self._q.put(("login_error", "Вход отменён."))
+                        return
+                    time.sleep(2)
+                    try:
+                        html = page.content()
+                        if ("Вход и регистрация" not in html
+                                and "captcha" not in html.lower()):
+                            time.sleep(2)  # даём странице дорисоваться
+                            break
+                    except Exception:
+                        pass
+                cookies = cdp.contexts[0].cookies()
+                avito = [c for c in cookies
+                         if "avito" in (c.get("domain") or "")]
+                n = self._save_session_cookies(avito)
+                self._q.put(("login_done", n))
+            finally:
+                cdp.close()
+                pw.stop()
+        except Exception as exc:  # noqa: BLE001
+            self._q.put(("login_error", f"Ошибка входа: {exc}"))
+        finally:
+            if browser_proc:
+                try:
+                    browser_proc.terminate()
+                except Exception:
+                    pass
+            # не оставляем копию профиля с куками на диске
+            if profile_tmp and os.path.isdir(profile_tmp):
+                shutil.rmtree(profile_tmp, ignore_errors=True)
+
+    # -------------------------------------------------------------- Firefox
+
+    def _begin_firefox_login(self, browser):
+        # 1) если в профиле Firefox уже есть сессия Авито — берём её
+        found = browser_registry.find_firefox_session()
+        if found:
+            _prof, cookies = found
+            n = self._save_session_cookies(cookies)
+            self._reload_session_cookies()
+            self.lbl_status.configure(
+                text=f"Сессия взята из Firefox ({n} кук) ✓ — "
+                     f"поиск идёт с твоего аккаунта Авито.")
+            messagebox.showinfo(
+                "Вход в Авито",
+                f"Сессия взята из твоего Firefox ({n} кук).\n"
+                "Firefox можно не закрывать. Теперь поиск идёт с твоего "
+                "аккаунта Авито.")
+            return
+        # 2) сессии нет — предлагаем открыть Firefox и войти
+        if not messagebox.askyesno(
+                "Вход в Авито через Firefox",
+                "В профиле Firefox не нашлось входа в Авито.\n"
+                "Открыть Firefox, чтобы войти в аккаунт?"):
+            return
+        self._login_browser = browser
+        self._login_browser_title = browser.title
+        self._login_ready = threading.Event()
+        self._login_dialog = None
+        self._cancel.clear()
+        self._set_searching(True)
+        threading.Thread(target=self._firefox_login_worker, args=(browser,),
+                         daemon=True).start()
+
+    def _firefox_login_worker(self, browser):
+        proc = None
+        prof = None
+        try:
+            self._q.put(("login_status",
+                         "Запускаю Firefox для входа в Авито…"))
+            exe = browser.find_binary()
+            if not exe:
+                self._q.put(("login_error", "Firefox не найден в системе."))
+                return
+            prof = browser_registry.firefox_temp_profile()
+            proc = subprocess.Popen(
+                [exe, "--no-remote", "--profile", prof,
+                 "https://www.avito.ru/"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(6)
+            self._q.put(("login_status",
+                         "Войди в Авито в открывшемся Firefox и нажми «Готово»."))
+            self._q.put(("login_ask_ready",))
+            deadline = time.time() + 600
+            while time.time() < deadline and not self._login_ready.is_set():
+                if self._cancel.is_set():
+                    self._q.put(("login_error", "Вход отменён."))
+                    return
+                time.sleep(1)
+            time.sleep(1.5)  # даём Firefox дописать cookies.sqlite
+            cookies = []
+            for _ in range(5):
+                cookies = browser_registry.read_firefox_cookies(prof)
+                if cookies:
+                    break
+                time.sleep(1)
+            if not cookies:
+                self._q.put(("login_error",
+                             "Не удалось найти куки Авито в Firefox.\n"
+                             "Попробуй ещё раз и убедись, что вошёл в аккаунт."))
+                return
+            n = self._save_session_cookies(cookies)
+            self._q.put(("login_done", n))
+        except Exception as exc:  # noqa: BLE001
+            self._q.put(("login_error", f"Ошибка входа: {exc}"))
+        finally:
+            if proc:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            if prof and os.path.isdir(prof):
+                shutil.rmtree(prof, ignore_errors=True)
+
+    # ------------------------------------------------------------ общее
+
+    def _save_session_cookies(self, avito_cookies: list) -> int:
+        with open(COOKIES_PATH, "w", encoding="utf-8") as f:
+            json.dump(avito_cookies, f, ensure_ascii=False, indent=1)
+        os.chmod(COOKIES_PATH, 0o600)
+        return len(avito_cookies)
+
+    def _reload_session_cookies(self) -> int:
+        try:
+            self.client.session.cookies.clear()
+        except Exception:
+            pass
+        return self._load_session_cookies()
+
+    def _show_login_dialog(self):
+        if self._login_dialog:
+            return
+        title = getattr(self, "_login_browser_title", "браузере")
+        dlg = ctk.CTkToplevel(self)
+        dlg.title("Вход в Авито")
+        dlg.geometry("460x200")
+        dlg.attributes("-topmost", True)
+        ctk.CTkLabel(
+            dlg, text=f"В открывшемся окне {title} войди в Авито\n"
+                      f"(если ещё не вошёл), затем нажми «Готово».",
+            font=ctk.CTkFont(size=14)).pack(padx=20, pady=(24, 12))
+        ctk.CTkButton(dlg, text="✅ Готово — сохранить сессию", height=40,
+                      command=self._login_finish).pack(pady=4)
+        self._login_dialog = dlg
+
+    def _login_finish(self):
+        if self._login_dialog:
+            self._login_dialog.destroy()
+            self._login_dialog = None
+        self._login_ready.set()
+
+    def reset_data(self):
+        """Удалить сессию и настройки (перед передачей программы другому)."""
+        if not messagebox.askyesno(
+                "Сбросить данные",
+                "Будут удалены:\n"
+                "• сессия входа в Авито (session_cookies.json)\n"
+                "• сохранённые фильтры и прокси (config.json)\n"
+                "• избранные объявления (favorites.json)\n\n"
+                "После этого программу можно безопасно передавать другому "
+                "человеку — твой аккаунт Авито ему не достанется.\n\n"
+                "Продолжить?"):
+            return
+        for path in (COOKIES_PATH, CONFIG_PATH, FAVORITES_PATH):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        self.favorites.clear()
+        self._refresh_favorites()
+        _tmpdir = tempfile.gettempdir()
+        shutil.rmtree(os.path.join(_tmpdir, "avito-hunter-firefox-profile"),
+                      ignore_errors=True)
+        try:
+            import glob as _glob
+            for d in _glob.glob(os.path.join(_tmpdir, "avito-hunter-*-copy")):
+                shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
+        self.client.session.cookies.clear()
+        self.lbl_status.configure(
+            text="Данные удалены ✓ — программа чистая, можно передавать.")
+
+    def show_help(self):
+        """Краткая инструкция для новичка."""
+        messagebox.showinfo(
+            "Как пользоваться Avito Hunter",
+            "1. Выбери город, бренд, серию (и модель, если нужно).\n"
+            "2. Задай фильтры: цена, диагональ, RAM.\n"
+            "3. Нажми «🔍 НАЙТИ ВЫГОДНЫЕ НОУТБУКИ».\n\n"
+            "Что покажет программа:\n"
+            "• Вкладка «Все объявления» — полный список.\n"
+            "• Вкладка «🏆 Топ выгодных» — самые недооценённые:\n"
+            "  насколько цена ниже средней по такой же модели.\n"
+            "  При равной выгоде выше стоит ноут с процессором\n"
+            "  мощнее, затем — с экраном лучше (матрица + яркость).\n"
+            "• Клик по строке — фото, описание, характеристики.\n"
+            "• «↗ Открыть на Авито» — перейти на само объявление.\n\n"
+            "Если Авито начнёт блокировать — нажми\n"
+            "«👤 Войти в Авито (обновить сессию)».")
+
+    # ------------------------------------------------------------- конфиг
+
+    def _save_config(self):
+        cfg = {
+            "city": self.var_city.get(),
+            "brand": self.var_brand.get(),
+            "series": self.var_series.get(),
+            "model": self.var_model.get(),
+            "pmin": self.var_pmin.get(),
+            "pmax": self.var_pmax.get(),
+            "dmin": self.var_dmin.get(),
+            "dmax": self.var_dmax.get(),
+            "ymin": self.var_ymin.get(),
+            "ymax": self.var_ymax.get(),
+            "ram": self.var_ram.get(),
+            "pages": self.var_pages.get(),
+            "private": self.var_private.get(),
+            "photos": self.var_photos.get(),
+            "browser": self.var_browser.get(),
+            "min_benefit": self.var_min_benefit.get(),
+            "proxy": self.var_proxy.get(),
+        }
+        try:
+            with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+                json.dump(cfg, f, ensure_ascii=False, indent=2)
+            os.chmod(CONFIG_PATH, 0o600)
+        except OSError:
+            pass
+
+    def _load_config(self):
+        try:
+            with open(CONFIG_PATH, encoding="utf-8") as f:
+                cfg = json.load(f)
+        except (OSError, json.JSONDecodeError):
+            return
+        for key, var in (
+            ("city", self.var_city), ("brand", self.var_brand),
+            ("series", self.var_series), ("model", self.var_model),
+            ("pmin", self.var_pmin), ("pmax", self.var_pmax),
+            ("dmin", self.var_dmin), ("dmax", self.var_dmax),
+            ("ymin", self.var_ymin), ("ymax", self.var_ymax),
+            ("ram", self.var_ram), ("pages", self.var_pages),
+            ("proxy", self.var_proxy),
+        ):
+            if cfg.get(key):
+                var.set(str(cfg[key]))
+        # «Мин. выгода»: новый формат — подпись («от 5%»), старый — число
+        mb = cfg.get("min_benefit")
+        if mb:
+            label = str(mb)
+            if label not in BENEFIT_MAP and label.isdigit():
+                label = f"от {label}%"
+            if label in BENEFIT_MAP:
+                self.var_min_benefit.set(label)
+        self.var_private.set(bool(cfg.get("private", True)))
+        self.var_photos.set(bool(cfg.get("photos", False)))
+        self.var_browser.set(bool(cfg.get("browser", False)))
+        # синхронизируем список серий под загруженный бренд
+        brand = self.var_brand.get()
+        if brand in SERIES_BY_BRAND:
+            self.series_box.configure(values=SERIES_BY_BRAND[brand])
+        self._update_model_choices()
+
+
+def run():
+    app = App()
+    app.mainloop()

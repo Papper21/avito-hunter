@@ -1,0 +1,23 @@
+{
+ "GeForce-GTX-1650-mobile": 16.93,
+ "GeForce-RTX-3050-mobile": 21.7,
+ "GeForce-RTX-4060-mobile": 41.18,
+ "Radeon-680M": 9.28,
+ "Iris-Xe-Graphics-G7": 9.16,
+ "GeForce-GTX-1660-Ti-mobile": 26.59,
+ "GeForce-RTX-2060-mobile": 27.79,
+ "GeForce-RTX-3060-mobile": 29.86,
+ "GeForce-RTX-2070-mobile": 31.6,
+ "GeForce-GTX-1050-mobile": 10.76,
+ "GeForce-RTX-2070-Super-mobile": 32.93,
+ "GeForce-GTX-1060-mobile": 18.48,
+ "GeForce-RTX-3050-Ti-mobile": 23.94,
+ "GeForce-RTX-2080-mobile": 36.12,
+ "GeForce-RTX-4050-mobile": 33.76,
+ "GeForce-GTX-1050-Ti-mobile": 14.12,
+ "GeForce-GTX-1650-Ti-mobile": 18.55,
+ "UHD-Graphics-620": 2.45,
+ "GeForce-MX150": 5.34,
+ "GeForce-MX130": 4.26,
+ "Radeon-610M": 2.99
+}
