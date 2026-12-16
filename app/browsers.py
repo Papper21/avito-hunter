@@ -197,6 +197,24 @@ def detect_installed() -> list[BrowserInfo]:
     return [b for b in BROWSERS if b.find_binary()]
 
 
+def chromium_browsers() -> list[tuple[str, str]]:
+    """Установленные Chromium-браузеры: [(название, путь к исполняемому файлу)].
+
+    Используются как запасной вариант для «Браузерного режима», если
+    Chromium от Playwright ещё не скачан (на Windows всегда есть Edge).
+    """
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for b in BROWSERS:
+        if b.family != "chromium":
+            continue
+        exe = b.find_binary()
+        if exe and exe not in seen:
+            seen.add(exe)
+            out.append((b.title, exe))
+    return out
+
+
 # ---------------------------------------------------------------- Firefox
 
 def _profiles_from_ini(base: str) -> list[str]:

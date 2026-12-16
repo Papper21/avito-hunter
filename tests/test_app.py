@@ -11,7 +11,12 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app.avito import (AvitoBlockedError, AvitoCaptchaError, AvitoClient,
-                       AvitoIpBlockError, HEADERS)
+                       AvitoError, AvitoIpBlockError, HEADERS,
+                       browser_mode_no_browser_message,
+                       launch_playwright_chromium)
+from app import browsers as browser_registry
+from app.browsers import BrowserInfo
+from app.parts import filter_laptop_listings, is_part_listing, part_reason
 from app.cities import resolve_slug
 from app.deals import (analyze_market, find_model_token, model_key,
                        top_deals)
@@ -1046,6 +1051,335 @@ _ev2.set()
 c_ip2.search(query="x", city="Москва", pages=1, resume=_ev2)
 check("IP-блок: браузер не открывался", _st3["browser"], 0)
 check("IP-блок: был повтор запроса", _st3["get"], 2)
+
+# ================================================================ PARTS
+
+print("== PARTS: отсев запчастей и аксессуаров ==")
+
+PART_CASES = [
+    ("Ноутбук Lenovo ThinkPad T480 на запчасти", ""),
+    ("Lenovo ThinkPad T440p (на разбор)", ""),
+    ("Ноутбук ASUS X540, продам на запчасти", ""),
+    ("Матрица ноутбука Lenovo ThinkPad T480 14\" FHD IPS", ""),
+    ("Экран для ноутбука 15.6 FHD IPS", ""),
+    ("Дисплей Lenovo 14 40 pin", ""),
+    ("Клавиатура ноутбука HP Pavilion", ""),
+    ("Корпус Lenovo G510", ""),
+    ("Верхняя крышка ноутбука Lenovo", ""),
+    ("Материнская плата Dell Inspiron 15", ""),
+    ("Материнка Lenovo B590", ""),
+    ("Аккумулятор для ноутбука Lenovo L11S6Y01", ""),
+    ("Батарея ноутбука ASUS", ""),
+    ("Блок питания для ноутбука 65W", ""),
+    ("Зарядное устройство Lenovo 20V", ""),
+    ("Кулер для ноутбука Dell", ""),
+    ("Вентилятор ноутбука Lenovo", ""),
+    ("Петли ноутбука Lenovo", ""),
+    ("Шлейф матрицы Lenovo", ""),
+    ("Тачпад HP", ""),
+    ("Крышка ноутбука Acer", ""),
+    ("SSD 512Gb для ноутбука", ""),
+    ("Оперативная память для ноутбука 8Gb DDR4", ""),
+    ("Док-станция Lenovo ThinkPad", ""),
+    ("Сумка для ноутбука", ""),
+    ("Чехол для ноутбука 15.6", ""),
+    ("Защитная пленка для ноутбука 15.6", ""),
+    ("Термопаста для ноутбука", ""),
+    ("Охлаждающая подставка для ноутбука", ""),
+    ("Продам ноутбуки и запчасти", ""),
+    ("Запчасти для ноутбуков Lenovo, HP, Asus", ""),
+    ("Остатки от ноутбука Lenovo", ""),
+    ("Части ноутбука HP", ""),
+    ("Детали ноутбука Asus", ""),
+    ("Разбор ноутбуков", ""),
+    ("Плата питания ноутбука", ""),
+    ("Камера для ноутбука", ""),
+    ("Веб-камера ноутбука", ""),
+    ("Динамики ноутбука", ""),
+    ("Разъём питания ноутбука", ""),
+    ("Кнопка включения ноутбука", ""),
+    ("Рамка матрицы ноутбука", ""),
+    ("Процессор для ноутбука i5-8250U", ""),
+    ("Стекло матрицы 15.6", ""),
+    ("Новая матрица для ноутбука Lenovo", ""),
+    ("Продам новую клавиатуру HP", ""),
+    ("Б/у аккумулятор Lenovo", ""),
+    ("Только матрица Lenovo 14\"", ""),
+    ("Lenovo ThinkPad T480 i5 8/256",
+     "Продаю только матрицу от этого ноутбука, 14 FHD IPS"),
+    ("Lenovo ThinkPad T480 i5 8/256", "На запчасти, не включается."),
+    ("Lenovo ThinkPad T480 i5 8/256",
+     "Ноутбук без матрицы, продаю как есть."),
+    ("Lenovo ThinkPad T480 i5 8/256",
+     "Продам клавиатуру для Lenovo T480."),
+    ("Ноутбук Lenovo ThinkPad T480",
+     "Ноутбук не рабочий, продаю на запчасти или донор."),
+    ("Ноутбук Lenovo ThinkPad T480",
+     "Матрица от ноутбука Lenovo в идеальном состоянии"),
+    ("Lenovo ThinkPad T480", "Осталась только матрица"),
+    ("Lenovo ThinkPad T480", "Продается только клавиатура"),
+    ("Lenovo ThinkPad T480", "Матрица продается отдельно"),
+    ("Ноутбук Lenovo T480", "Только матрица, всё остальное продано"),
+    ("Ноутбук Lenovo T480", "Продаю запчасти от ноутбука"),
+    ("Ноутбук Lenovo T480", "Продаю материнскую плату для ноутбука"),
+    ("Ноутбук Lenovo T480", "Продам оперативную память 8 гб"),
+    ("Ноутбук Lenovo T480", "Продам SSD 512 гб"),
+    ("Ноутбук Lenovo T480", "В продаже только аккумулятор"),
+    ("Ноутбук Lenovo T480", "продам зарядное устройство для ноутбука"),
+    ("Ноутбук Lenovo T480", "Продам корпус от ноутбука"),
+    ("Ноутбук Lenovo T480", "Lenovo T480 на донора"),
+    ("Ноутбук Lenovo T480", "продаю на детали"),
+    ("Ноутбук Lenovo T480", "продаю на комплектующие"),
+    ("Ноутбук Lenovo T480", "продаются запчасти"),
+    ("Ноутбук Lenovo T480", "у него нет экрана"),
+    ("Ноутбук Lenovo T480", "снята матрица"),
+    ("Ноутбук Lenovo T480", "снял матрицу"),
+    ("Ноутбук Lenovo T480", "без клавиатуры"),
+    ("Ноутбук Lenovo T480", "Продаю, только матрица осталась"),
+    ("Ноутбук Lenovo T480", "Продается матрица 15.6"),
+    ("Ноутбук Lenovo T480", "В продаже матрица от Lenovo"),
+    ("Ноутбук Lenovo T480", "Матрица отсутствует"),
+    ("Ноутбук Lenovo T480", "Клавиатура отсутствует"),
+]
+for i, (t, d) in enumerate(PART_CASES):
+    check_true(f"запчасть #{i}: {t[:30]}", is_part_listing(t, d))
+    check_true(f"причина запчасти #{i}", bool(part_reason(t, d)))
+
+KEEP_CASES = [
+    ("Ноутбук Lenovo ThinkPad T480 i5-8250U 16ГБ 256ГБ SSD 14\" IPS FHD",
+     "Матрица IPS без битых пикселей, клавиатура в отличном состоянии, "
+     "аккумулятор держит 5 часов, блок питания в комплекте."),
+    ("Ноутбук Dell Latitude 5490 i5 8/256",
+     "Продаю ноутбук, не на запчасти. На запчасти не предлагать. "
+     "Запчасти не нужны."),
+    ("Ноутбук ASUS VivoBook 15 R5-3500U 8/512",
+     "Заменил матрицу на новую IPS, клавиатура с подсветкой, аккумулятор "
+     "новый. В подарок сумка для ноутбука."),
+    ("Ноутбук Lenovo Legion 5 Ryzen 5 16/512 RTX 3060",
+     "Продаётся целиком, по запчастям не продаю."),
+    ("Ноутбук HP Pavilion g6 i3 8/500, на запчасти не продаётся, всё работает",
+     ""),
+    ("Ноутбук Acer Aspire 5 i5 16GB SSD512",
+     "Оригинальные запчасти, менял только термопасту."),
+    ("Ноутбук Lenovo ThinkPad X220 i5 8/256, состояние б/у",
+     "Есть родное зарядное устройство."),
+    ("Ноутбук MacBook Air M1 2020 8/256",
+     "Аккумулятор 89%, матрица без царапин, клавиатура как новая."),
+    ("Lenovo IdeaPad 3 15 i3 8/256", ""),
+    ("Ноутбук Samsung NP350 i3 8/500 (нет зарядки)", ""),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продаю без блока питания, всё работает."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Ноутбук без аккумулятора, работает от сети."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Петли целые, динамики работают, тачпад исправен, корпус без сколов."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "В комплекте мышь и сумка для ноутбука."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Не продаю на запчасти, только целиком."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Ни в коем случае не на запчасти."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "На запчасти не сдаю, не разбираю."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Не рассматриваю как запчасти."),
+    ("Ноутбук Lenovo T480 i5 8/256", "Запчасти не нужны, не пишите."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Только не на запчасти, всё работает."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Ноутбук на запчасти не нужен, продаю целиком."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Матрица продаётся только вместе с ноутбуком."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Не продаю матрицу отдельно."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Матрица не продаётся отдельно."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "В комплекте есть только зарядное устройство."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Только матрица без царапин, всё остальное тоже в идеале."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Нет битых пикселей, матрица IPS, клавиатура родная."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Без матрицы не останетесь — экран отличный."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "На оригинальных запчастях, всё родное."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Запчасти для ноутбука оригинальные, всё работает."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Менял запчасти: клавиатуру и аккумулятор."),
+    ("Ноутбук Lenovo T480 i5 8/256", "Не разбираю на запчасти."),
+    ("Ноутбук Lenovo T480 i5 8/256", "Отдам только с сумкой."),
+    ("Ноутбук + зарядка Lenovo T480 i5 8/256",
+     "Продаю ноутбук, зарядное устройство в подарок."),
+    ("Игровой ноутбук ASUS TUF F15 i5 16/512 RTX 3050",
+     "Экран 144 Гц, клавиатура с подсветкой."),
+    ("Новый ноутбук Lenovo IdeaPad 3 15 i3 8/256",
+     "Чехол в комплекте."),
+    ("Продам ноутбук Lenovo ThinkPad T480 i5 16/256",
+     "Сумка для ноутбука в подарок."),
+    ("Lenovo ThinkPad T480 i5-8350U 16GB 512GB SSD",
+     "Аккумулятор новый, кулер чистый, петли целые."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продаю ноутбук, отдам зарядку в подарок."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Отдам зарядное устройство в подарок."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продаю срочно новый ноутбук с матрицей OLED."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Купил новую матрицу для ноутбука, всё отлично."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Установил новую клавиатуру для ноутбука."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Запчасти для ноутбука не нужны."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Ноутбук продается, матрица IPS, клавиатура с подсветкой."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продается срочно, торг возможен. Матрица в идеале."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продается вместе с сумкой для ноутбука."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Зарядное устройство продается отдельно."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Пленка на экране, защитная наклейка."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Верхняя крышка без царапин, нижняя как новая."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Термопаста заменена, кулер почищен."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Есть всё необходимое: зарядка, мышь, сумка."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Запчасти не продаю, только целиком."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Ноутбук не разбираю, запчасти не продаю."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продам ноутбук, в подарок мышь и сумка для ноутбука."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Продается только сам ноутбук, зарядка отдельно."),
+    ("Ноутбук Lenovo T480 i5 8/256",
+     "Без матрицы не оставит — экран новый."),
+]
+for i, (t, d) in enumerate(KEEP_CASES):
+    check(f"не запчасть #{i}: {t[:30]}", part_reason(t, d), None)
+
+# фильтрация списка объявлений целиком
+_l1 = mk("Ноутбук Lenovo T480 i5 8/256", 30000)
+_l2 = mk("Матрица Lenovo T480 14 FHD", 5000)
+_l3 = mk("Ноутбук ASUS X540 i3 8/256", 15000, "не на запчасти")
+_l4 = mk("Lenovo T480", 25000, "на запчасти, не включается")
+_l1.id, _l2.id, _l3.id, _l4.id = 101, 102, 103, 104
+_laptops, _parts = filter_laptop_listings([_l1, _l2, _l3, _l4])
+check("filter: ноутбуков", [l.id for l in _laptops], [101, 103])
+check("filter: запчастей", [l.id for l in _parts], [102, 104])
+
+# ================================================================ БРАУЗЕРНЫЙ РЕЖИМ
+
+print("== BROWSER MODE: запасной системный браузер ==")
+
+
+class _FakePw:
+    def __init__(self, handler):
+        outer = self
+
+        class _Chromium:
+            def launch(self, **opts):
+                return handler(opts)
+
+        self.chromium = _Chromium()
+
+
+_bcalls = []
+
+
+def _pw_ok(opts):
+    _bcalls.append(opts)
+    return "bundled-browser"
+
+
+_b, _name = launch_playwright_chromium(
+    _FakePw(_pw_ok), {"headless": False}, fallbacks=[])
+check("browser: встроенный Chromium", (_b, _name),
+      ("bundled-browser", "Playwright Chromium"))
+check("browser: headless=False передан", _bcalls[0].get("headless"), False)
+
+_bcalls.clear()
+
+
+def _pw_fallback(opts):
+    _bcalls.append(opts)
+    if "executable_path" in opts:
+        return "system-browser"
+    raise RuntimeError("Executable doesn't exist ... playwright install")
+
+
+_b, _name = launch_playwright_chromium(
+    _FakePw(_pw_fallback), {"headless": False},
+    fallbacks=[("Google Chrome", "/fake/chrome")])
+check("browser: запасной системный браузер", (_b, _name),
+      ("system-browser", "Google Chrome"))
+check("browser: путь к Chrome передан",
+      _bcalls[-1].get("executable_path"), "/fake/chrome")
+
+_bcalls.clear()
+
+
+def _pw_channel(opts):
+    _bcalls.append(opts)
+    if opts.get("channel") == "msedge":
+        return "edge-browser"
+    raise RuntimeError("no browser")
+
+
+_b, _name = launch_playwright_chromium(
+    _FakePw(_pw_channel), {"headless": False}, fallbacks=[])
+check("browser: канал msedge", (_b, _name), ("edge-browser", "msedge"))
+
+_bcalls.clear()
+
+
+def _pw_fail(opts):
+    _bcalls.append(opts)
+    raise RuntimeError("Executable doesn't exist ... playwright install")
+
+
+try:
+    launch_playwright_chromium(
+        _FakePw(_pw_fail), {"headless": False},
+        fallbacks=[("Microsoft Edge", "/fake/msedge")])
+    check("browser: ошибка при отсутствии браузеров", "нет исключения", "AvitoError")
+except AvitoError as exc:
+    msg = str(exc)
+    check_true("browser: понятная ошибка", "не смог открыть браузер" in msg)
+    check_true("browser: подсказка про Chrome/Edge",
+               "Chrome" in msg and "Edge" in msg)
+    check_true("browser: подсказка playwright install chromium",
+               "playwright install chromium" in msg)
+
+check_true("browser: текст подсказки не пустой",
+           len(browser_mode_no_browser_message()) > 50)
+
+# chromium_browsers(): только chromium-семейство и только существующие файлы
+_orig_browsers = browser_registry.BROWSERS
+try:
+    _tb = [
+        BrowserInfo(key="t1", title="TestChrome", family="chromium",
+                    binary_paths=(sys.executable,), config_candidates=(),
+                    proc_names=()),
+        BrowserInfo(key="t2", title="TestFirefox", family="firefox",
+                    binary_paths=(sys.executable,), config_candidates=(),
+                    proc_names=()),
+        BrowserInfo(key="t3", title="MissingChromium", family="chromium",
+                    binary_paths=("/nonexistent/no-such-browser",),
+                    config_candidates=(), proc_names=()),
+    ]
+    browser_registry.BROWSERS = _tb
+    _cr = browser_registry.chromium_browsers()
+    check("chromium_browsers: найден только Chrome",
+          [(t, os.path.basename(p)) for t, p in _cr],
+          [("TestChrome", os.path.basename(sys.executable))])
+finally:
+    browser_registry.BROWSERS = _orig_browsers
+
 
 print()
 print(f"ИТОГО: {PASS} прошло, {FAIL} упало")

@@ -30,6 +30,7 @@ from .catalog import SERIES_BY_BRAND, models_for
 from .cities import ALL_CITIES
 from .deals import analyze_market, extract_model_display, model_key
 from .models import Listing, clean_display_title
+from .parts import filter_laptop_listings, is_part_listing
 from .power import cpu_power, gpu_power, prefetch_for_listings
 from .rank import screen_score
 from .specs import apply_item_details, extract_specs
@@ -867,6 +868,10 @@ class App(ctk.CTk):
                 l.model_name = extract_model_display(l.title, l.description)
                 l.specs["year"] = extract_year(l.title, l.description,
                                                l.specs, l.model_name)
+            # отсеиваем запчасти/аксессуары — они не ноутбуки и не должны
+            # искажать медианную цену модели
+            listings, parts = filter_laptop_listings(listings)
+            parts_excluded = len(parts)
             # прогреваем кэш мощностей процессоров (technical.city)
             self._q.put(("status", "Загружаю данные о процессорах…"))
             try:
@@ -874,6 +879,7 @@ class App(ctk.CTk):
             except Exception:
                 pass  # сайт недоступен — останется старый алгоритм
             stats = analyze_market(listings)
+            stats["parts_excluded"] = parts_excluded
             # сохраняем обновлённые сессией куки (Авито их периодически меняет)
             try:
                 if self.client.has_cookies():
@@ -932,18 +938,32 @@ class App(ctk.CTk):
                     l = (next((x for x in self.listings if x.id == lid), None)
                          or self.favorites.get(lid))
                     if l is not None and details:
-                        apply_item_details(l, details)
-                        if lid in self.favorites:
-                            self._save_favorites()
-                        self._update_row_cells(l)
-                        if self._current and self._current.id == lid:
-                            self._show_detail(lid)
-                        self.lbl_status.configure(
-                            text="Характеристики с Авито загружены ✓")
+                        full_desc = details.get("description") or l.description
+                        if is_part_listing(l.title, full_desc):
+                            self._drop_part_listing(l)
+                            self.lbl_status.configure(
+                                text="Это объявление — запчасть/деталь, "
+                                     "убрано из списка.")
+                        else:
+                            apply_item_details(l, details)
+                            if lid in self.favorites:
+                                self._save_favorites()
+                            self._update_row_cells(l)
+                            if self._current and self._current.id == lid:
+                                self._show_detail(lid)
+                            self.lbl_status.configure(
+                                text="Характеристики с Авито загружены ✓")
                     else:
                         self.lbl_status.configure(
                             text="Не удалось загрузить характеристики "
                                  "(Авито ограничил или страница недоступна)")
+                elif kind == "found_part":
+                    l = (next((x for x in self.listings if x.id == msg[1]), None)
+                         or self.favorites.get(msg[1]))
+                    if l is not None and self._drop_part_listing(l):
+                        self.lbl_status.configure(
+                            text="Объявление оказалось запчастью — "
+                                 "убрано из списка.")
                 elif kind == "enrich_progress":
                     if not self._searching:
                         self.lbl_status.configure(text=msg[1])
@@ -964,9 +984,12 @@ class App(ctk.CTk):
                         self.progress.stop()
                         self.progress.set(1)
                         self.after(1400, lambda: self.progress.set(0))
-                        self.lbl_status.configure(
-                            text=f"Готово: характеристики уточнены у {ok} "
-                                 f"из {total} объявлений.")
+                        text = (f"Готово: характеристики уточнены у {ok} "
+                                f"из {total} объявлений.")
+                        if getattr(self, "_parts_dropped_late", 0):
+                            text += (f" Убрано запчастей: "
+                                     f"{self._parts_dropped_late}.")
+                        self.lbl_status.configure(text=text)
                 elif kind == "login_status":
                     self.lbl_status.configure(text=msg[1])
                 elif kind == "login_ask_ready":
@@ -1003,6 +1026,8 @@ class App(ctk.CTk):
         self.after(1400, lambda: self.progress.set(0))
         self.listings = listings
         self.stats = stats
+        self._parts_excluded = int(stats.get("parts_excluded") or 0)
+        self._parts_dropped_late = 0
         self._photo_cache.clear()
         self._photo_index.clear()
         # связываем избранное со свежими объектами выдачи
@@ -1018,16 +1043,29 @@ class App(ctk.CTk):
         self._start_auto_enrich()
         filtered = self._filtered()
 
+        parts_ex = int(stats.get("parts_excluded") or 0)
         if not listings:
-            self.lbl_status.configure(
-                text="Авито не нашёл объявлений по такому запросу.")
-            self._update_stats_label()
-            self._show_no_results_dialog(
-                f"Авито не нашёл ни одного объявления по запросу "
-                f"«{self._build_query()}».",
-                "Попробуй ослабить фильтры: расширить цену, упростить "
-                "модель, увеличить число страниц.",
-                breakdown=None)
+            if parts_ex:
+                self.lbl_status.configure(
+                    text=f"Все найденные объявления ({parts_ex} шт.) — "
+                         f"запчасти/детали, а не ноутбуки.")
+                self._update_stats_label()
+                self._show_no_results_dialog(
+                    f"Авито нашёл {parts_ex} объявлений, но все они — "
+                    f"запчасти или детали, а не целые ноутбуки.",
+                    "Попробуй изменить запрос, выбрать другой бренд/модель "
+                    "или увеличить число страниц.",
+                    breakdown=None)
+            else:
+                self.lbl_status.configure(
+                    text="Авито не нашёл объявлений по такому запросу.")
+                self._update_stats_label()
+                self._show_no_results_dialog(
+                    f"Авито не нашёл ни одного объявления по запросу "
+                    f"«{self._build_query()}».",
+                    "Попробуй ослабить фильтры: расширить цену, упростить "
+                    "модель, увеличить число страниц.",
+                    breakdown=None)
             return
 
         if not filtered:
@@ -1043,9 +1081,11 @@ class App(ctk.CTk):
                 breakdown=rows)
             return
 
+        parts_note = (f" (отсеяно запчастей: {parts_ex})"
+                      if parts_ex else "")
         self.lbl_status.configure(
-            text=f"Готово: {len(listings)} объявлений, под фильтры подошло "
-                 f"{len(filtered)} ({elapsed:.0f} сек).")
+            text=f"Готово: {len(listings)} объявлений{parts_note}, "
+                 f"под фильтры подошло {len(filtered)} ({elapsed:.0f} сек).")
         self._update_stats_label()
 
     # ------------------------------------------------------------- таблицы
@@ -1177,7 +1217,7 @@ class App(ctk.CTk):
         if not s:
             self.lbl_stats.configure(text="")
             return
-        self.lbl_stats.configure(text=(
+        text = (
             f"📊 Статистика рынка:\n"
             f"Объявлений: {s['total']}\n"
             f"Распознано моделей: {s['groups']}\n"
@@ -1185,7 +1225,41 @@ class App(ctk.CTk):
             f"Средняя цена: {self._fmt_price(s['avg_price'])} ₽\n"
             f"Разброс: {self._fmt_price(s['min_price'])} — "
             f"{self._fmt_price(s['max_price'])} ₽"
-        ))
+        )
+        if s.get("parts_excluded"):
+            text += f"\n🚫 Отсеяно запчастей: {s['parts_excluded']}"
+        self.lbl_stats.configure(text=text)
+
+    def _drop_part_listing(self, l: Listing) -> bool:
+        """Убрать объявление, оказавшееся запчастью (по полному описанию)."""
+        removed = False
+        if l in self.listings:
+            self.listings.remove(l)
+            removed = True
+        if int(l.id) in self.favorites:
+            self.favorites.pop(int(l.id), None)
+            self._save_favorites()
+        if not removed:
+            return False
+        parts_ex = int(getattr(self, "_parts_excluded", 0)) + 1
+        self._parts_excluded = parts_ex
+        if self.listings:
+            self.stats = analyze_market(self.listings)
+            self.stats["parts_excluded"] = parts_ex
+        else:
+            self.stats = {
+                "total": 0, "groups": 0, "global_median": 0,
+                "avg_price": 0, "min_price": 0, "max_price": 0,
+                "parts_excluded": parts_ex,
+            }
+        self._parts_dropped_late = int(
+            getattr(self, "_parts_dropped_late", 0)) + 1
+        if self._current is l:
+            self._current = None
+        self._refresh_favorites()
+        self._refresh_tables()
+        self._update_stats_label()
+        return True
 
     # ------------------------------------------------------------- детали
 
@@ -1695,6 +1769,10 @@ class App(ctk.CTk):
                     break  # Авито притормозил — прекращаем фоновое уточнение
                 continue
             fails = 0
+            full_desc = details.get("description") or ""
+            if is_part_listing(l.title, full_desc or l.description):
+                self._q.put(("found_part", l.id))
+                continue
             apply_item_details(l, details)
             if ((l.specs or {}).get("diagonal")
                     or (l.specs or {}).get("gpu")

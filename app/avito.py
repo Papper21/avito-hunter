@@ -78,6 +78,68 @@ class AvitoIpBlockError(AvitoBlockedError):
     """Авито заблокировал IP-адрес."""
 
 
+def _playwright_install_cmd() -> str:
+    """Команда установки Chromium для Playwright (для подсказки)."""
+    if os.name == "nt":
+        return r"python\python.exe -m playwright install chromium"
+    return "playwright install chromium"
+
+
+def browser_mode_no_browser_message() -> str:
+    """Понятная подсказка, если браузерный режим не смог открыть браузер."""
+    return (
+        "Браузерный режим не смог открыть браузер.\n\n"
+        "Не найден ни Chromium от Playwright, ни системный браузер "
+        "(Google Chrome, Chromium, Microsoft Edge, Яндекс Браузер и др.).\n\n"
+        "Что делать:\n"
+        "• Установите Google Chrome или Microsoft Edge — программа сама "
+        "будет открывать его в браузерном режиме.\n"
+        "• Либо один раз выполните в папке программы:\n"
+        f"   {_playwright_install_cmd()}\n\n"
+        "Для входа в Авито кнопкой «👤 Войти в Авито» браузерный режим "
+        "не нужен — там используется ваш обычный браузер."
+    )
+
+
+def launch_playwright_chromium(p, launch_opts: dict, fallbacks=None):
+    """Запустить браузер для браузерного режима.
+
+    Сначала пробуем Chromium, скачанный для Playwright. Если его нет
+    (типичная ситуация на Windows — не выполняли `playwright install
+    chromium`), автоматически запускаем установленный системный
+    Chromium-браузер (Chrome, Edge, Chromium и т.д.) через Playwright.
+
+    Возвращает (browser, название_браузера). Если ничего не запустилось —
+    понятная ошибка AvitoError.
+    """
+    try:
+        return p.chromium.launch(**launch_opts), "Playwright Chromium"
+    except Exception:
+        pass
+    if fallbacks is None:
+        try:
+            from .browsers import chromium_browsers
+            fallbacks = chromium_browsers()
+        except Exception:
+            fallbacks = []
+    for title, exe in fallbacks:
+        try:
+            opts = dict(launch_opts)
+            opts["executable_path"] = exe
+            return p.chromium.launch(**opts), title
+        except Exception:
+            continue
+    # крайний случай — стандартные каналы Playwright
+    for channel in ("msedge", "chrome"):
+        try:
+            opts = dict(launch_opts)
+            opts["channel"] = channel
+            return p.chromium.launch(**opts), channel
+        except Exception:
+            continue
+    raise AvitoError(browser_mode_no_browser_message())
+
+
 class AvitoClient:
     """HTTP-клиент Авито с парсингом поисковой выдачи."""
 
@@ -498,14 +560,16 @@ class AvitoClient:
         except ImportError as exc:
             raise AvitoError(
                 "Браузерный режим требует Playwright.\n"
-                "Установите: pip install playwright && playwright install chromium"
+                "Установите: pip install playwright\n"
+                f"и браузер: {_playwright_install_cmd()}"
             ) from exc
 
         with sync_playwright() as p:
             launch_opts = {"headless": False}
             if self.proxy:
                 launch_opts["proxy"] = {"server": self.proxy}
-            browser = p.chromium.launch(**launch_opts)
+            browser, _browser_name = launch_playwright_chromium(
+                p, launch_opts)
             ctx = browser.new_context(user_agent=HEADERS["User-Agent"],
                                       locale="ru-RU")
             # подгружаем куки сессии Авито (обход блокировки IP)
