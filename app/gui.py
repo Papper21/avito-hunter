@@ -272,7 +272,7 @@ class App(ctk.CTk):
                      font=ctk.CTkFont(size=11),
                      text_color="#8a8a8a").pack(fill="x", padx=10)
 
-        self.btn_search = ctk.CTkButton(left, text="🔍 НАЙТИ ВЫГОДНЫЕ НОУТБУКИ",
+        self.btn_search = ctk.CTkButton(left, text="🔍 Поиск",
                                         height=44, font=ctk.CTkFont(size=15, weight="bold"),
                                         command=self.start_search)
         self.btn_search.pack(fill="x", padx=10, pady=(18, 6))
@@ -2025,7 +2025,7 @@ class App(ctk.CTk):
             "Как пользоваться Avito Hunter",
             "1. Выбери город, бренд, серию (и модель, если нужно).\n"
             "2. Задай фильтры: цена, диагональ, RAM.\n"
-            "3. Нажми «🔍 НАЙТИ ВЫГОДНЫЕ НОУТБУКИ».\n\n"
+            "3. Нажми «🔍 Поиск».\n\n"
             "Что покажет программа:\n"
             "• Вкладка «Все объявления» — полный список.\n"
             "• Вкладка «🏆 Топ выгодных» — самые недооценённые:\n"
