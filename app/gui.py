@@ -287,8 +287,8 @@ class App(ctk.CTk):
                       fg_color="#3a3f4b", command=self.export_csv).pack(
             fill="x", padx=10, pady=6)
 
-        ctk.CTkButton(left, text="📐 Уточнить характеристики с Авито (до 15)",
-                      height=32, fg_color="#3a3f4b",
+        ctk.CTkButton(left, text="📐 Уточнить характеристики",
+                      height=34, fg_color="#3a3f4b",
                       command=self.start_enrich_details).pack(
             fill="x", padx=10, pady=(0, 6))
 
