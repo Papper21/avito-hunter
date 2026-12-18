@@ -98,61 +98,63 @@ THEMES = {
     "modern": {
         "name": "Современный",
         "key": "modern",
-        "bg": "#edf3f0",
-        "sidebar": "#ffffff",
-        "surface": "#ffffff",
-        "surface2": "#e8f1ed",
-        "card": "#f5f9f7",
-        "card_hover": "#d8e9e2",
-        "border": "#cbdcd4",
-        "border_soft": "#e0ebe6",
-        "text": "#1d2f2b",
-        "muted": "#5d7370",
-        "subtle": "#8b9e99",
-        "accent": "#0e8f7f",
-        "accent_hover": "#0b766a",
-        "accent_text": "#ffffff",
-        "accent_soft": "#d7f0ea",
-        "tab_selected": "#b9e7dd",
-        "tab_selected_hover": "#a9ded3",
-        "success": "#2f9e6e",
-        "success_hover": "#268559",
-        "success_text": "#ffffff",
-        "success_soft": "#e2f4ec",
-        "success_soft_hover": "#cdecdd",
-        "success_soft_text": "#126b4c",
-        "positive_text": "#0f7a5a",
-        "danger": "#d45555",
-        "danger_hover": "#bb4444",
+        "bg": "#17131d",
+        "rail": "#1f1929",
+        "sidebar": "#211b2c",
+        "surface": "#262031",
+        "surface2": "#332b42",
+        "card": "#2c2538",
+        "card_hover": "#3e3550",
+        "border": "#3c334d",
+        "border_soft": "#2f283d",
+        "text": "#f4eefb",
+        "muted": "#b1a6c4",
+        "subtle": "#857a99",
+        "accent": "#ff8a5c",
+        "accent_hover": "#ffa07a",
+        "accent_text": "#24140d",
+        "accent_soft": "#3b2a31",
+        "tab_selected": "#5c3b52",
+        "tab_selected_hover": "#6c4660",
+        "success": "#4cc38a",
+        "success_hover": "#63d39b",
+        "success_text": "#0c2418",
+        "success_soft": "#23392f",
+        "success_soft_hover": "#2d4a3d",
+        "success_soft_text": "#8be0b6",
+        "positive_text": "#8be0b6",
+        "danger": "#e5484d",
+        "danger_hover": "#f25c61",
         "danger_text": "#ffffff",
-        "danger_soft_text": "#b03a3a",
-        "gold": "#c08a2e",
-        "gold_hover": "#a97622",
-        "gold_text": "#ffffff",
-        "input_bg": "#ffffff",
-        "input_border": "#c9dbd3",
-        "tree_bg": "#ffffff",
-        "tree_fg": "#283d39",
-        "tree_head_bg": "#e5f0ec",
-        "tree_head_fg": "#33514b",
-        "tree_head_hover": "#d3e6df",
-        "tree_sel_bg": "#0e8f7f",
+        "danger_soft_text": "#ff9aa8",
+        "gold": "#f0b23e",
+        "gold_hover": "#ffc35c",
+        "gold_text": "#2a1c06",
+        "input_bg": "#1a1523",
+        "input_border": "#3d344e",
+        "tree_bg": "#1a1523",
+        "tree_fg": "#e9e1f2",
+        "tree_head_bg": "#2a2336",
+        "tree_head_fg": "#d9cde8",
+        "tree_head_hover": "#352c45",
+        "tree_sel_bg": "#5c3b52",
         "tree_sel_fg": "#ffffff",
-        "hot_bg": "#e2f6ec", "hot_fg": "#146f49",
-        "good_bg": "#e6f0fb", "good_fg": "#1b5da3",
-        "bad_bg": "#fde9e9", "bad_fg": "#ab2c2c",
-        "photo_bg": "#edf3f0",
-        "picker_bg": "#ffffff",
-        "progress": "#0e8f7f",
-        "progress_bg": "#dcebe5",
-        "scrollbar": "#b9d2c9",
-        "scrollbar_hover": "#9bbdb2",
+        "hot_bg": "#1f3a31", "hot_fg": "#82e3b8",
+        "good_bg": "#252e4a", "good_fg": "#aac4ff",
+        "bad_bg": "#42232d", "bad_fg": "#ff9eab",
+        "photo_bg": "#140f1b",
+        "picker_bg": "#262031",
+        "progress": "#ff8a5c",
+        "progress_bg": "#332b42",
+        "scrollbar": "#4a3f5e",
+        "scrollbar_hover": "#625375",
         "rowheight": 31,
     },
     "classic": {
         "name": "Классический",
         "key": "classic",
         "bg": "#242424",
+        "rail": "#2b2b2b",
         "sidebar": "#2b2b2b",
         "surface": "#2b2b2b",
         "surface2": "#3a3f4b",
@@ -209,6 +211,43 @@ THEME_LABELS = {key: THEMES[key]["name"] for key in THEME_ORDER}
 THEME_LABEL_TO_KEY = {label: key for key, label in THEME_LABELS.items()}
 
 
+class _NavTabs:
+    """Простые вкладки без верхней панели: переключаются кнопками навигации."""
+
+    def __init__(self, container, on_change=None, frame_kwargs=None):
+        self.container = container
+        self.on_change = on_change
+        self.frame_kwargs = frame_kwargs or {}
+        self.frames: dict = {}
+        self.current: str | None = None
+
+    def add(self, name: str):
+        frame = ctk.CTkFrame(self.container, **self.frame_kwargs)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid_columnconfigure(0, weight=1)
+        frame.grid_rowconfigure(0, weight=1)
+        self.frames[name] = frame
+        if self.current is None:
+            self.current = name
+        else:
+            frame.lower()
+        return frame
+
+    def tab(self, name: str):
+        return self.frames[name]
+
+    def get(self):
+        return self.current
+
+    def set(self, name: str):
+        if name not in self.frames:
+            return
+        self.current = name
+        self.frames[name].tkraise()
+        if self.on_change:
+            self.on_change(name)
+
+
 class App(ctk.CTk):
     """Главное окно программы."""
 
@@ -221,8 +260,14 @@ class App(ctk.CTk):
                                 else "dark")
 
         self.title("Avito Hunter — поиск выгодных ноутбуков")
-        self.geometry("1460x880")
-        self.minsize(1150, 700)
+        if self.theme_key == "modern":
+            _w = max(1240, min(1740, self.winfo_screenwidth() - 80))
+            _h = max(720, min(980, self.winfo_screenheight() - 80))
+            self.geometry(f"{_w}x{_h}")
+            self.minsize(1240, 720)
+        else:
+            self.geometry("1460x880")
+            self.minsize(1150, 700)
         # иконка окна
         try:
             if os.path.exists(ICON_PATH):
@@ -320,6 +365,7 @@ class App(ctk.CTk):
 
     def _build_ui_classic(self):
         self.configure(fg_color=ctk.ThemeManager.theme["CTk"]["fg_color"])
+        self.minsize(1150, 700)
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
@@ -686,248 +732,73 @@ class App(ctk.CTk):
     def _build_ui_modern(self):
         p = self.palette
         self.configure(fg_color=p["bg"])
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(1, weight=1)
+        self.minsize(1240, 720)
+        self.grid_columnconfigure(2, weight=1)
+        self.grid_columnconfigure(3, minsize=350)
+        self.grid_rowconfigure(0, weight=1)
 
-        # ============ верхняя шапка ============
-        header = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=16,
-                              border_width=1, border_color=p["border_soft"],
-                              height=64)
-        header.grid(row=0, column=0, columnspan=2, sticky="ew",
-                    padx=14, pady=(12, 0))
-        header.grid_columnconfigure(1, weight=1)
+        # ============ боковая навигация-рейка ============
+        rail = ctk.CTkFrame(self, width=72, fg_color=p["rail"],
+                            corner_radius=20, border_width=1,
+                            border_color=p["border_soft"])
+        rail.grid(row=0, column=0, rowspan=2, sticky="nsw",
+                  padx=(12, 0), pady=12)
+        rail.grid_propagate(False)
 
-        logo = ctk.CTkFrame(header, width=38, height=38, corner_radius=19,
+        logo = ctk.CTkFrame(rail, width=42, height=42, corner_radius=21,
                             fg_color=p["accent"])
-        logo.grid(row=0, column=0, rowspan=2, padx=(14, 10), pady=12)
-        logo.grid_propagate(False)
+        logo.pack(pady=(14, 2))
+        logo.pack_propagate(False)
         ctk.CTkLabel(logo, text="💻", font=ctk.CTkFont(size=18),
                      text_color=p["accent_text"]).place(
             relx=0.5, rely=0.5, anchor="center")
-        ctk.CTkLabel(header, text="Avito Hunter", anchor="w",
-                     font=ctk.CTkFont(size=18, weight="bold"),
-                     text_color=p["text"]).grid(
-            row=0, column=1, sticky="sw", pady=(10, 0))
-        ctk.CTkLabel(header, text="поиск выгодных ноутбуков на Авито",
-                     anchor="w", font=ctk.CTkFont(size=11),
-                     text_color=p["muted"]).grid(
-            row=1, column=1, sticky="nw", pady=(0, 10))
+        ctk.CTkLabel(rail, text="AH", font=ctk.CTkFont(size=10, weight="bold"),
+                     text_color=p["subtle"]).pack()
+        ctk.CTkFrame(rail, height=1, fg_color=p["border_soft"]).pack(
+            fill="x", padx=12, pady=(10, 8))
 
-        theme_wrap = ctk.CTkFrame(header, fg_color="transparent")
-        theme_wrap.grid(row=0, column=2, rowspan=2, padx=(10, 14), pady=10)
-        ctk.CTkLabel(theme_wrap, text="Оформление", anchor="w",
-                     font=ctk.CTkFont(size=11),
-                     text_color=p["muted"]).pack(anchor="w")
-        self._ui_option(theme_wrap, values=list(THEME_LABELS.values()),
-                        variable=self.var_theme,
-                        command=self._on_theme_change, width=165,
-                        height=30).pack(anchor="w", pady=(2, 0))
+        self._nav_buttons: dict = {}
 
-        # ============ левая панель фильтров ============
-        left = ctk.CTkScrollableFrame(
-            self, width=360, corner_radius=16, fg_color=p["surface"],
-            border_width=1, border_color=p["border_soft"],
-            scrollbar_fg_color=p["surface"],
-            scrollbar_button_color=p["scrollbar"],
-            scrollbar_button_hover_color=p["scrollbar_hover"])
-        left.grid(row=1, column=0, sticky="nsw", padx=(14, 8), pady=12)
+        def style_nav(active_name):
+            for n, b in self._nav_buttons.items():
+                if n == active_name:
+                    b.configure(fg_color=p["accent"],
+                                hover_color=p["accent_hover"],
+                                text_color=p["accent_text"])
+                else:
+                    b.configure(fg_color="transparent",
+                                hover_color=p["surface2"],
+                                text_color=p["muted"])
 
-        def card(title=None, first=False):
-            box = ctk.CTkFrame(left, fg_color=p["card"], corner_radius=12,
-                               border_width=1, border_color=p["border_soft"])
-            box.pack(fill="x", padx=8, pady=(4 if first else 8, 0))
-            if title:
-                ctk.CTkLabel(box, text=title, anchor="w",
-                             font=ctk.CTkFont(size=11, weight="bold"),
-                             text_color=p["accent"]).pack(
-                    fill="x", padx=12, pady=(10, 0))
-            return box
+        main_container = ctk.CTkFrame(self, fg_color="transparent")
+        main_container.grid(row=0, column=2, sticky="nsew", padx=(8, 0),
+                            pady=12)
+        main_container.grid_columnconfigure(0, weight=1)
+        main_container.grid_rowconfigure(0, weight=1)
+        self.tabs = _NavTabs(
+            main_container, on_change=style_nav,
+            frame_kwargs=dict(fg_color=p["surface"], corner_radius=16,
+                              border_width=1, border_color=p["border_soft"]))
 
-        def field(parent, text):
-            ctk.CTkLabel(parent, text=text, anchor="w",
-                         font=ctk.CTkFont(size=12),
-                         text_color=p["muted"]).pack(
-                fill="x", padx=12, pady=(8, 3))
+        def nav_btn(name, icon, label):
+            b = ctk.CTkButton(
+                rail, text=f"{icon}\n{label}", width=56, height=56,
+                corner_radius=14, fg_color="transparent",
+                hover_color=p["surface2"], text_color=p["muted"],
+                font=ctk.CTkFont(size=10, weight="bold"),
+                command=lambda n=name: self.tabs.set(n))
+            b.pack(pady=3)
+            self._nav_buttons[name] = b
 
-        card1 = card("ПОИСК", first=True)
-        field(card1, "Город")
-        self.city_box = self._ui_combo(card1, values=ALL_CITIES,
-                                       variable=self.var_city)
-        self.city_box.pack(fill="x", padx=12)
-        self.city_box.bind("<KeyRelease>", self._on_city_type)
-        self.city_box.bind("<Return>", lambda _e: self.start_search())
-        ctk.CTkLabel(card1, text="Начни печатать — список отфильтруется. "
-                                 "Можно вписать любой город.",
-                     anchor="w", font=ctk.CTkFont(size=11),
-                     text_color=p["subtle"], wraplength=280,
-                     justify="left").pack(fill="x", padx=12, pady=(4, 0))
+        nav_btn("Все объявления", "📋", "Все")
+        nav_btn("🏆 Топ выгодных", "🏆", "Топ")
+        nav_btn("⭐ Избранное", "⭐", "Избранное")
+        spacer = ctk.CTkFrame(rail, fg_color="transparent")
+        spacer.pack(fill="both", expand=True)
+        self._ui_btn(rail, "❓\nПомощь", command=self.show_help,
+                     variant="ghost", width=56, height=50,
+                     size=10).pack(pady=(4, 12))
 
-        field(card1, "Бренд")
-        brand_menu = self._ui_option(card1, values=BRANDS,
-                                     variable=self.var_brand,
-                                     command=self._on_brand_change)
-        brand_menu.pack(fill="x", padx=12)
-        self.brand_menu = brand_menu
-
-        field(card1, "Серия")
-        self.series_box = self._ui_combo(
-            card1, values=SERIES_BY_BRAND.get("Lenovo", ["Любая"]),
-            variable=self.var_series, command=self._on_series_change)
-        self.series_box.pack(fill="x", padx=12)
-
-        field(card1, "Модель")
-        model_row = ctk.CTkFrame(card1, fg_color="transparent")
-        model_row.pack(fill="x", padx=12, pady=(0, 12))
-        self.model_entry = self._ui_entry(
-            model_row, textvariable=self.var_model,
-            placeholder_text="Любой (все модели)")
-        self.model_entry.pack(side="left", fill="x", expand=True)
-        self.model_btn = self._ui_btn(
-            model_row, "▾", command=self._toggle_model_picker,
-            variant="secondary", width=38, height=34)
-        self.model_btn.pack(side="left", padx=(6, 0))
-
-        card2 = card("ЦЕНА И ЭКРАН")
-        field(card2, "Цена, ₽ (от — до)")
-        price_frame = ctk.CTkFrame(card2, fg_color="transparent")
-        price_frame.pack(fill="x", padx=12)
-        self._ui_entry(price_frame, textvariable=self.var_pmin, width=100,
-                       placeholder_text="от, ₽").pack(
-            side="left", fill="x", expand=True, padx=(0, 4))
-        self._ui_entry(price_frame, textvariable=self.var_pmax, width=100,
-                       placeholder_text="до, ₽").pack(
-            side="left", fill="x", expand=True, padx=(4, 0))
-
-        field(card2, "Диагональ экрана, дюйм (от — до)")
-        diag_frame = ctk.CTkFrame(card2, fg_color="transparent")
-        diag_frame.pack(fill="x", padx=12)
-        self.dmin_entry = self._ui_entry(
-            diag_frame, textvariable=self.var_dmin, width=100,
-            placeholder_text="от, напр. 13.9")
-        self.dmin_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.dmax_entry = self._ui_entry(
-            diag_frame, textvariable=self.var_dmax, width=100,
-            placeholder_text="до, напр. 14.1")
-        self.dmax_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
-        for ent in (self.dmin_entry, self.dmax_entry):
-            ent.bind("<KeyRelease>",
-                     lambda _e: self._reset_diag_preset_label())
-        self.diag_menu = self._ui_option(
-            card2, values=DIAG_PRESET_LABELS,
-            variable=self.var_diag_preset,
-            command=self._on_diag_preset, height=30,
-            font=ctk.CTkFont(size=12))
-        self.diag_menu.pack(fill="x", padx=12, pady=(6, 0))
-
-        field(card2, "Год выпуска (от — до)")
-        year_frame = ctk.CTkFrame(card2, fg_color="transparent")
-        year_frame.pack(fill="x", padx=12)
-        year_values = available_years()
-        self._ui_option(year_frame, values=year_values,
-                        variable=self.var_ymin, width=100, height=30,
-                        font=ctk.CTkFont(size=12)).pack(
-            side="left", fill="x", expand=True, padx=(0, 4))
-        self._ui_option(year_frame, values=year_values,
-                        variable=self.var_ymax, width=100, height=30,
-                        font=ctk.CTkFont(size=12)).pack(
-            side="left", fill="x", expand=True, padx=(4, 0))
-
-        mini_row = ctk.CTkFrame(card2, fg_color="transparent")
-        mini_row.pack(fill="x", padx=12, pady=(8, 12))
-        mini_row.grid_columnconfigure(0, weight=1)
-        mini_row.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(mini_row, text="RAM, минимум (ГБ)", anchor="w",
-                     font=ctk.CTkFont(size=12),
-                     text_color=p["muted"]).grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(mini_row, text="Страниц поиска", anchor="w",
-                     font=ctk.CTkFont(size=12),
-                     text_color=p["muted"]).grid(
-            row=0, column=1, sticky="w", padx=(8, 0))
-        self._ui_option(mini_row,
-                        values=["Любая", "4", "8", "16", "32", "64"],
-                        variable=self.var_ram).grid(
-            row=1, column=0, sticky="ew", pady=(3, 0))
-        self._ui_option(mini_row, values=[str(i) for i in range(1, 11)],
-                        variable=self.var_pages).grid(
-            row=1, column=1, sticky="ew", padx=(8, 0), pady=(3, 0))
-
-        card3 = card("ДОПОЛНИТЕЛЬНО")
-        self._ui_check(card3, "Только частные продавцы",
-                       self.var_private).pack(anchor="w", padx=12,
-                                              pady=(8, 0))
-        self._ui_check(card3, "Только с фото",
-                       self.var_photos).pack(anchor="w", padx=12, pady=(4, 0))
-        self._ui_check(card3, "Браузерный режим (если Авито блокирует)",
-                       self.var_browser).pack(anchor="w", padx=12,
-                                              pady=(4, 0))
-        field(card3, "Прокси (обход блокировки IP)")
-        self._ui_entry(
-            card3, textvariable=self.var_proxy,
-            placeholder_text="http://хост:порт  или  socks5://хост:порт").pack(
-            fill="x", padx=12)
-        ctk.CTkLabel(card3, text="Пусто = без прокси", anchor="w",
-                     font=ctk.CTkFont(size=11),
-                     text_color=p["subtle"]).pack(fill="x", padx=12,
-                                                  pady=(3, 12))
-
-        # ============ действия ============
-        self.btn_search = self._ui_btn(
-            left, "🔍  Поиск", command=self.start_search,
-            variant="primary", height=46, size=15, bold=True)
-        self.btn_search.pack(fill="x", padx=8, pady=(12, 6))
-
-        action_row = ctk.CTkFrame(left, fg_color="transparent")
-        action_row.pack(fill="x", padx=8, pady=(0, 6))
-        action_row.grid_columnconfigure(0, weight=1)
-        action_row.grid_columnconfigure(1, weight=1)
-        self.btn_stop = self._ui_btn(
-            action_row, "⏹  Стоп", command=self.stop_search,
-            variant="danger", height=32, size=12, state="disabled")
-        self.btn_stop.grid(row=0, column=0, sticky="ew", padx=(0, 3))
-        self._ui_btn(action_row, "📄  Экспорт CSV",
-                     command=self.export_csv, variant="secondary",
-                     height=32, size=12).grid(
-            row=0, column=1, sticky="ew", padx=(3, 0))
-
-        self._ui_btn(left, "📐  Уточнить характеристики",
-                     command=self.start_enrich_details,
-                     variant="secondary", height=34).pack(
-            fill="x", padx=8, pady=(0, 6))
-
-        self.btn_login = self._ui_btn(
-            left, "👤  Войти в Авито (обновить сессию)",
-            command=self.start_browser_login, variant="success_soft",
-            height=36)
-        self.btn_login.pack(fill="x", padx=8, pady=(0, 4))
-        ctk.CTkLabel(left, text="Запросы идут с твоего аккаунта — "
-                                "Авито не блокирует",
-                     anchor="w", font=ctk.CTkFont(size=11),
-                     text_color=p["subtle"], wraplength=300,
-                     justify="left").pack(fill="x", padx=14)
-
-        bottom_row = ctk.CTkFrame(left, fg_color="transparent")
-        bottom_row.pack(fill="x", padx=8, pady=(8, 4))
-        bottom_row.grid_columnconfigure(0, weight=1)
-        bottom_row.grid_columnconfigure(1, weight=1)
-        self._ui_btn(bottom_row, "🧹  Сбросить данные",
-                     command=self.reset_data, variant="danger_soft",
-                     height=32, size=11).grid(
-            row=0, column=0, sticky="ew", padx=(0, 3))
-        self._ui_btn(bottom_row, "❓  Как пользоваться",
-                     command=self.show_help, variant="secondary",
-                     height=32, size=11).grid(
-            row=0, column=1, sticky="ew", padx=(3, 0))
-
-        stats_box = ctk.CTkFrame(left, fg_color=p["accent_soft"],
-                                 corner_radius=12)
-        stats_box.pack(fill="x", padx=8, pady=(8, 12))
-        self.lbl_stats = ctk.CTkLabel(stats_box, text="", justify="left",
-                                      anchor="w", wraplength=290,
-                                      font=ctk.CTkFont(size=12),
-                                      text_color=p["text"])
-        self.lbl_stats.pack(fill="x", padx=12, pady=10)
-
-        # ============ правая часть ============
         def tree_box(parent):
             box = ctk.CTkFrame(parent, fg_color="transparent")
             box.grid_columnconfigure(0, weight=1)
@@ -945,166 +816,382 @@ class App(ctk.CTk):
             tree.configure(xscrollcommand=xsb.set)
             return tree
 
-        right = ctk.CTkFrame(self, fg_color="transparent")
-        right.grid(row=1, column=1, sticky="nsew", padx=(8, 14), pady=12)
-        right.grid_columnconfigure(0, weight=1)
-        right.grid_rowconfigure(0, weight=1)
-        right.grid_rowconfigure(1, weight=0)
-
-        self.tabs = ctk.CTkTabview(
-            right, corner_radius=16, fg_color=p["surface"],
+        # ============ панель фильтров (аккордеон) ============
+        left = ctk.CTkScrollableFrame(
+            self, width=310, corner_radius=16, fg_color=p["sidebar"],
             border_width=1, border_color=p["border_soft"],
-            segmented_button_fg_color=p["surface"],
-            segmented_button_selected_color=p["tab_selected"],
-            segmented_button_selected_hover_color=p["tab_selected_hover"],
-            segmented_button_unselected_color=p["card"],
-            segmented_button_unselected_hover_color=p["card_hover"],
-            text_color=p["text"],
-            segmented_button_font=ctk.CTkFont(size=12, weight="bold"))
-        self.tabs.grid(row=0, column=0, sticky="nsew")
-        self.tabs.add("Все объявления")
-        self.tabs.add("🏆 Топ выгодных")
+            scrollbar_fg_color=p["sidebar"],
+            scrollbar_button_color=p["scrollbar"],
+            scrollbar_button_hover_color=p["scrollbar_hover"])
+        left.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=12)
 
+        top_row = ctk.CTkFrame(left, fg_color="transparent")
+        top_row.pack(fill="x", padx=10, pady=(10, 4))
+        top_row.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(top_row, text="⚙  Фильтры", anchor="w",
+                     font=ctk.CTkFont(size=16, weight="bold"),
+                     text_color=p["text"]).grid(row=0, column=0, sticky="w")
+        self._ui_option(top_row, values=list(THEME_LABELS.values()),
+                        variable=self.var_theme,
+                        command=self._on_theme_change, width=140,
+                        height=28, font=ctk.CTkFont(size=10)).grid(
+            row=0, column=1, sticky="e")
+
+        self.btn_search = self._ui_btn(
+            left, "🔍  Поиск", command=self.start_search,
+            variant="primary", height=44, size=15, bold=True)
+        self.btn_search.pack(fill="x", padx=8, pady=(6, 4))
+
+        action_row = ctk.CTkFrame(left, fg_color="transparent")
+        action_row.pack(fill="x", padx=8, pady=(0, 4))
+        action_row.grid_columnconfigure(0, weight=1)
+        action_row.grid_columnconfigure(1, weight=1)
+        self.btn_stop = self._ui_btn(
+            action_row, "⏹  Стоп", command=self.stop_search,
+            variant="danger", height=32, size=11, state="disabled")
+        self.btn_stop.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+        self._ui_btn(action_row, "📄  Экспорт CSV",
+                     command=self.export_csv, variant="secondary",
+                     height=32, size=11).grid(
+            row=0, column=1, sticky="ew", padx=(3, 0))
+
+        def acc_section(title, opened=True):
+            wrap = ctk.CTkFrame(left, fg_color="transparent")
+            wrap.pack(fill="x", padx=8, pady=(8, 0))
+            header_btn = ctk.CTkButton(
+                wrap, text=f"▾  {title}", anchor="w", height=32,
+                corner_radius=9, fg_color=p["surface2"],
+                hover_color=p["card_hover"], text_color=p["accent"],
+                font=ctk.CTkFont(size=12, weight="bold"))
+            header_btn.pack(fill="x")
+            body = ctk.CTkFrame(wrap, fg_color=p["card"], corner_radius=10,
+                                border_width=1, border_color=p["border_soft"])
+            body.pack(fill="x", pady=(4, 0))
+            state = {"open": True}
+
+            def toggle():
+                if state["open"]:
+                    body.pack_forget()
+                    header_btn.configure(text=f"▸  {title}")
+                    state["open"] = False
+                else:
+                    body.pack(fill="x", pady=(4, 0))
+                    header_btn.configure(text=f"▾  {title}")
+                    state["open"] = True
+
+            header_btn.configure(command=toggle)
+            if not opened:
+                toggle()
+            return body
+
+        def field(parent, text):
+            ctk.CTkLabel(parent, text=text, anchor="w",
+                         font=ctk.CTkFont(size=11),
+                         text_color=p["muted"]).pack(
+                fill="x", padx=10, pady=(7, 2))
+
+        body1 = acc_section("Основное")
+        field(body1, "Город")
+        self.city_box = self._ui_combo(body1, values=ALL_CITIES,
+                                       variable=self.var_city)
+        self.city_box.pack(fill="x", padx=10)
+        self.city_box.bind("<KeyRelease>", self._on_city_type)
+        self.city_box.bind("<Return>", lambda _e: self.start_search())
+        ctk.CTkLabel(body1, text="Начни печатать — список отфильтруется. "
+                                 "Можно вписать любой город.",
+                     anchor="w", font=ctk.CTkFont(size=10),
+                     text_color=p["subtle"], wraplength=260,
+                     justify="left").pack(fill="x", padx=10, pady=(3, 0))
+
+        field(body1, "Бренд")
+        brand_menu = self._ui_option(body1, values=BRANDS,
+                                     variable=self.var_brand,
+                                     command=self._on_brand_change)
+        brand_menu.pack(fill="x", padx=10)
+        self.brand_menu = brand_menu
+
+        field(body1, "Серия")
+        self.series_box = self._ui_combo(
+            body1, values=SERIES_BY_BRAND.get("Lenovo", ["Любая"]),
+            variable=self.var_series, command=self._on_series_change)
+        self.series_box.pack(fill="x", padx=10)
+
+        field(body1, "Модель")
+        model_row = ctk.CTkFrame(body1, fg_color="transparent")
+        model_row.pack(fill="x", padx=10, pady=(0, 10))
+        self.model_entry = self._ui_entry(
+            model_row, textvariable=self.var_model,
+            placeholder_text="Любой (все модели)")
+        self.model_entry.pack(side="left", fill="x", expand=True)
+        self.model_btn = self._ui_btn(
+            model_row, "▾", command=self._toggle_model_picker,
+            variant="secondary", width=36, height=34)
+        self.model_btn.pack(side="left", padx=(6, 0))
+
+        body2 = acc_section("Цена и экран")
+        field(body2, "Цена, ₽ (от — до)")
+        price_frame = ctk.CTkFrame(body2, fg_color="transparent")
+        price_frame.pack(fill="x", padx=10)
+        self._ui_entry(price_frame, textvariable=self.var_pmin, width=90,
+                       placeholder_text="от, ₽").pack(
+            side="left", fill="x", expand=True, padx=(0, 4))
+        self._ui_entry(price_frame, textvariable=self.var_pmax, width=90,
+                       placeholder_text="до, ₽").pack(
+            side="left", fill="x", expand=True, padx=(4, 0))
+
+        field(body2, "Диагональ экрана, дюйм")
+        diag_frame = ctk.CTkFrame(body2, fg_color="transparent")
+        diag_frame.pack(fill="x", padx=10)
+        self.dmin_entry = self._ui_entry(
+            diag_frame, textvariable=self.var_dmin, width=90,
+            placeholder_text="от, напр. 13.9")
+        self.dmin_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.dmax_entry = self._ui_entry(
+            diag_frame, textvariable=self.var_dmax, width=90,
+            placeholder_text="до, напр. 14.1")
+        self.dmax_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        for ent in (self.dmin_entry, self.dmax_entry):
+            ent.bind("<KeyRelease>",
+                     lambda _e: self._reset_diag_preset_label())
+        self.diag_menu = self._ui_option(
+            body2, values=DIAG_PRESET_LABELS,
+            variable=self.var_diag_preset,
+            command=self._on_diag_preset, height=30,
+            font=ctk.CTkFont(size=11))
+        self.diag_menu.pack(fill="x", padx=10, pady=(5, 0))
+
+        field(body2, "Год выпуска (от — до)")
+        year_frame = ctk.CTkFrame(body2, fg_color="transparent")
+        year_frame.pack(fill="x", padx=10)
+        year_values = available_years()
+        self._ui_option(year_frame, values=year_values,
+                        variable=self.var_ymin, width=90, height=30,
+                        font=ctk.CTkFont(size=11)).pack(
+            side="left", fill="x", expand=True, padx=(0, 4))
+        self._ui_option(year_frame, values=year_values,
+                        variable=self.var_ymax, width=90, height=30,
+                        font=ctk.CTkFont(size=11)).pack(
+            side="left", fill="x", expand=True, padx=(4, 0))
+
+        mini_row = ctk.CTkFrame(body2, fg_color="transparent")
+        mini_row.pack(fill="x", padx=10, pady=(7, 10))
+        mini_row.grid_columnconfigure(0, weight=1)
+        mini_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(mini_row, text="RAM, минимум", anchor="w",
+                     font=ctk.CTkFont(size=11),
+                     text_color=p["muted"]).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(mini_row, text="Страниц поиска", anchor="w",
+                     font=ctk.CTkFont(size=11),
+                     text_color=p["muted"]).grid(
+            row=0, column=1, sticky="w", padx=(8, 0))
+        self._ui_option(mini_row,
+                        values=["Любая", "4", "8", "16", "32", "64"],
+                        variable=self.var_ram).grid(
+            row=1, column=0, sticky="ew", pady=(3, 0))
+        self._ui_option(mini_row, values=[str(i) for i in range(1, 11)],
+                        variable=self.var_pages).grid(
+            row=1, column=1, sticky="ew", padx=(8, 0), pady=(3, 0))
+
+        body3 = acc_section("Дополнительно")
+        self._ui_check(body3, "Только частные продавцы",
+                       self.var_private).pack(anchor="w", padx=10,
+                                              pady=(8, 0))
+        self._ui_check(body3, "Только с фото",
+                       self.var_photos).pack(anchor="w", padx=10, pady=(4, 0))
+        self._ui_check(body3, "Браузерный режим",
+                       self.var_browser).pack(anchor="w", padx=10, pady=(4, 0))
+        field(body3, "Прокси (обход блокировки IP)")
+        self._ui_entry(
+            body3, textvariable=self.var_proxy,
+            placeholder_text="http://хост:порт  или  socks5://хост:порт").pack(
+            fill="x", padx=10)
+        ctk.CTkLabel(body3, text="Пусто = без прокси", anchor="w",
+                     font=ctk.CTkFont(size=10),
+                     text_color=p["subtle"]).pack(fill="x", padx=10,
+                                                  pady=(3, 10))
+
+        self._ui_btn(left, "📐  Уточнить характеристики",
+                     command=self.start_enrich_details,
+                     variant="secondary", height=34, size=12).pack(
+            fill="x", padx=8, pady=(0, 6))
+
+        self.btn_login = self._ui_btn(
+            left, "👤  Войти в Авито (обновить сессию)",
+            command=self.start_browser_login, variant="success_soft",
+            height=36, size=12)
+        self.btn_login.pack(fill="x", padx=8, pady=(0, 2))
+        ctk.CTkLabel(left, text="Запросы идут с твоего аккаунта — "
+                                "Авито не блокирует",
+                     anchor="w", font=ctk.CTkFont(size=10),
+                     text_color=p["subtle"], wraplength=270,
+                     justify="left").pack(fill="x", padx=12)
+
+        self._ui_btn(left, "🧹  Сбросить данные", command=self.reset_data,
+                     variant="danger_soft", height=32, size=11).pack(
+            fill="x", padx=8, pady=(8, 4))
+
+        stats_box = ctk.CTkFrame(left, fg_color=p["accent_soft"],
+                                 corner_radius=12)
+        stats_box.pack(fill="x", padx=8, pady=(4, 12))
+        self.lbl_stats = ctk.CTkLabel(stats_box, text="", justify="left",
+                                      anchor="w", wraplength=270,
+                                      font=ctk.CTkFont(size=11),
+                                      text_color=p["text"])
+        self.lbl_stats.pack(fill="x", padx=10, pady=8)
+
+        # ============ страница «Все объявления» ============
         self._count_labels = {}
-        self.tree_all = self.tree_top = None
-        for name in ("Все объявления", "🏆 Топ выгодных"):
-            tab = self.tabs.tab(name)
-            tab.grid_columnconfigure(0, weight=1)
-            tab.grid_rowconfigure(0, weight=1)
-            tab.grid_rowconfigure(1, weight=0)
-            tab.grid_rowconfigure(2, weight=0)
-            box = tree_box(tab)
-            box.grid(row=0, column=0, sticky="nsew", padx=4, pady=(4, 0))
-            tree = attach_scroll(box, self._make_tree(box))
-            count_lbl = ctk.CTkLabel(tab, text="", anchor="w",
-                                     font=ctk.CTkFont(size=12),
-                                     text_color=p["muted"])
-            if name == "Все объявления":
-                self.tree_all = tree
-                count_lbl.grid(row=1, column=0, sticky="w", padx=4,
-                               pady=(4, 2))
-            else:
-                self.tree_top = tree
-                bar = ctk.CTkFrame(tab, fg_color="transparent")
-                bar.grid(row=1, column=0, sticky="ew", padx=4, pady=(6, 0))
-                ctk.CTkLabel(
-                    bar, text="Показывать ноутбуки дешевле рынка минимум на:",
-                    font=ctk.CTkFont(size=12),
-                    text_color=p["muted"]).pack(side="left", padx=(2, 8))
-                self._ui_option(
-                    bar, values=BENEFIT_CHOICES,
-                    variable=self.var_min_benefit, width=140, height=30,
-                    command=lambda _v: self._refresh_tables()).pack(side="left")
-                ctk.CTkLabel(
-                    bar, text="(«дешевле рынка» = цена ниже средней "
-                              "по такой же модели)",
-                    font=ctk.CTkFont(size=11),
-                    text_color=p["subtle"]).pack(side="left", padx=(8, 0))
-                count_lbl.grid(row=2, column=0, sticky="w", padx=4,
-                               pady=(4, 2))
-            self._count_labels[name] = count_lbl
+        page_all = self.tabs.add("Все объявления")
+        page_all.grid_columnconfigure(0, weight=1)
+        page_all.grid_rowconfigure(1, weight=1)
+        bar = ctk.CTkFrame(page_all, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        bar.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(bar, text="Все объявления", anchor="w",
+                     font=ctk.CTkFont(size=18, weight="bold"),
+                     text_color=p["text"]).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(bar, text="клик по столбцу — сортировка",
+                     font=ctk.CTkFont(size=11),
+                     text_color=p["subtle"]).grid(row=0, column=1, sticky="e")
+        box_all = tree_box(page_all)
+        box_all.grid(row=1, column=0, sticky="nsew", padx=10)
+        self.tree_all = attach_scroll(box_all, self._make_tree(box_all))
+        lbl_all = ctk.CTkLabel(page_all, text="", anchor="w",
+                               font=ctk.CTkFont(size=11),
+                               text_color=p["muted"])
+        lbl_all.grid(row=2, column=0, sticky="w", padx=12, pady=(4, 8))
+        self._count_labels["Все объявления"] = lbl_all
 
-        # ============ вкладка «Избранное» ============
-        self.tabs.add("⭐ Избранное")
-        tab_fav = self.tabs.tab("⭐ Избранное")
-        tab_fav.grid_columnconfigure(0, weight=1)
-        tab_fav.grid_rowconfigure(0, weight=3)
-        tab_fav.grid_rowconfigure(1, weight=0)
-        tab_fav.grid_rowconfigure(2, weight=2)
+        # ============ страница «Топ выгодных» ============
+        page_top = self.tabs.add("🏆 Топ выгодных")
+        page_top.grid_columnconfigure(0, weight=1)
+        page_top.grid_rowconfigure(2, weight=1)
+        bar_top = ctk.CTkFrame(page_top, fg_color="transparent")
+        bar_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+        bar_top.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(bar_top, text="🏆 Топ выгодных", anchor="w",
+                     font=ctk.CTkFont(size=18, weight="bold"),
+                     text_color=p["text"]).grid(row=0, column=0, sticky="w")
+        filt = ctk.CTkFrame(bar_top, fg_color="transparent")
+        filt.grid(row=0, column=1, sticky="e")
+        ctk.CTkLabel(filt, text="мин. выгода:", font=ctk.CTkFont(size=11),
+                     text_color=p["muted"]).pack(side="left", padx=(0, 6))
+        self._ui_option(filt, values=BENEFIT_CHOICES,
+                        variable=self.var_min_benefit, width=135, height=30,
+                        font=ctk.CTkFont(size=11),
+                        command=lambda _v: self._refresh_tables()).pack(
+            side="left")
+        ctk.CTkLabel(page_top,
+                     text="Цена ниже средней по такой же модели; при равной "
+                          "выгоде выше — мощнее процессор и лучше экран.",
+                     anchor="w", font=ctk.CTkFont(size=11),
+                     text_color=p["subtle"], justify="left").grid(
+            row=1, column=0, sticky="w", padx=12, pady=(0, 4))
+        box_top = tree_box(page_top)
+        box_top.grid(row=2, column=0, sticky="nsew", padx=10)
+        self.tree_top = attach_scroll(box_top, self._make_tree(box_top))
+        lbl_top = ctk.CTkLabel(page_top, text="", anchor="w",
+                               font=ctk.CTkFont(size=11),
+                               text_color=p["muted"])
+        lbl_top.grid(row=3, column=0, sticky="w", padx=12, pady=(4, 8))
+        self._count_labels["🏆 Топ выгодных"] = lbl_top
 
-        fav_box = tree_box(tab_fav)
-        fav_box.grid(row=0, column=0, sticky="nsew", padx=4, pady=(4, 0))
+        # ============ страница «Избранное» ============
+        page_fav = self.tabs.add("⭐ Избранное")
+        page_fav.grid_columnconfigure(0, weight=1)
+        page_fav.grid_rowconfigure(1, weight=3)
+        page_fav.grid_rowconfigure(3, weight=2)
+        bar_fav = ctk.CTkFrame(page_fav, fg_color="transparent")
+        bar_fav.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        self.lbl_fav_count = ctk.CTkLabel(
+            bar_fav, text="⭐ Избранное — 0 шт.", anchor="w",
+            justify="left", wraplength=380,
+            font=ctk.CTkFont(size=12), text_color=p["muted"])
+        self.lbl_fav_count.pack(side="left", padx=(0, 8))
+        self._ui_btn(bar_fav, "🗑  Убрать выбранные",
+                     command=self._remove_selected_favorites,
+                     variant="danger", height=30, size=11).pack(side="right")
+        fav_box = tree_box(page_fav)
+        fav_box.grid(row=1, column=0, sticky="nsew", padx=10)
         self.tree_fav = attach_scroll(
             fav_box,
             self._make_tree(fav_box, selectmode="extended",
                             on_select=self._on_fav_select, sortable=False))
-
-        fav_bar = ctk.CTkFrame(tab_fav, fg_color="transparent")
-        fav_bar.grid(row=1, column=0, sticky="ew", padx=4, pady=(6, 0))
-        self.lbl_fav_count = ctk.CTkLabel(
-            fav_bar, text="⭐ Избранное — 0 шт.", anchor="w",
-            font=ctk.CTkFont(size=12), text_color=p["muted"])
-        self.lbl_fav_count.pack(side="left", padx=(2, 8))
-        self._ui_btn(fav_bar, "🗑  Убрать выбранные из избранного",
-                     command=self._remove_selected_favorites,
-                     variant="danger", height=30, size=12).pack(side="right")
-
-        cmp_box = tree_box(tab_fav)
-        cmp_box.grid(row=2, column=0, sticky="nsew", padx=4, pady=(8, 4))
-        self.cmp_tree = ttk.Treeview(cmp_box, show="headings", height=10)
+        ctk.CTkLabel(page_fav, text="Сравнение выбранных",
+                     anchor="w", font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=p["accent"]).grid(
+            row=2, column=0, sticky="w", padx=12, pady=(8, 2))
+        cmp_box = tree_box(page_fav)
+        cmp_box.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 8))
+        self.cmp_tree = ttk.Treeview(cmp_box, show="headings", height=8)
         attach_scroll(cmp_box, self.cmp_tree)
 
-        # ============ детальная карточка ============
-        detail = ctk.CTkFrame(right, height=250, fg_color=p["surface"],
-                              corner_radius=16, border_width=1,
-                              border_color=p["border_soft"])
-        detail.grid(row=1, column=0, sticky="sew", pady=(10, 0))
-        detail.grid_columnconfigure(1, weight=1)
-        detail.grid_rowconfigure(0, weight=1)
+        # ============ инспектор объявления (справа) ============
+        inspector = ctk.CTkFrame(self, width=350, fg_color=p["surface"],
+                                 corner_radius=16, border_width=1,
+                                 border_color=p["border_soft"])
+        inspector.grid(row=0, column=3, sticky="nsew", padx=(8, 12),
+                       pady=12)
+        inspector.pack_propagate(False)
 
-        photo_frame = ctk.CTkFrame(detail, width=246, height=208,
-                                   fg_color=p["photo_bg"], corner_radius=14)
-        photo_frame.grid(row=0, column=0, sticky="nsw", padx=12, pady=12)
-        photo_frame.grid_propagate(False)
+        ctk.CTkLabel(inspector, text="КАРТОЧКА ОБЪЯВЛЕНИЯ", anchor="w",
+                     font=ctk.CTkFont(size=11, weight="bold"),
+                     text_color=p["accent"]).pack(fill="x", padx=12,
+                                                  pady=(12, 6))
+        photo_frame = ctk.CTkFrame(inspector, fg_color=p["photo_bg"],
+                                   corner_radius=14, height=200)
+        photo_frame.pack(fill="x", padx=12)
+        photo_frame.pack_propagate(False)
         self.lbl_photo = ctk.CTkLabel(photo_frame, text="🖼\nфото",
-                                      width=220, height=180,
+                                      width=280, height=170,
                                       text_color=p["subtle"],
                                       font=ctk.CTkFont(size=14))
         self.lbl_photo.place(relx=0.5, rely=0.5, anchor="center")
-
         nav_frame = ctk.CTkFrame(photo_frame, fg_color="transparent")
         nav_frame.place(relx=0.5, rely=0.96, anchor="s")
         self._ui_btn(nav_frame, "‹", command=lambda: self._nav_photo(-1),
-                     variant="secondary", width=36, height=28,
-                     size=15).pack(side="left", padx=2)
+                     variant="secondary", width=36, height=26,
+                     size=14).pack(side="left", padx=2)
         self._ui_btn(nav_frame, "›", command=lambda: self._nav_photo(1),
-                     variant="secondary", width=36, height=28,
-                     size=15).pack(side="left", padx=2)
+                     variant="secondary", width=36, height=26,
+                     size=14).pack(side="left", padx=2)
 
-        info_frame = ctk.CTkFrame(detail, fg_color="transparent")
-        info_frame.grid(row=0, column=1, sticky="nsew", padx=(0, 12),
-                        pady=12)
-        info_frame.grid_columnconfigure(0, weight=1)
-        info_frame.grid_rowconfigure(0, weight=1)
-
-        self.txt_detail = ctk.CTkTextbox(
-            info_frame, wrap="word", font=ctk.CTkFont(size=13), height=120,
-            fg_color=p["card"], border_width=1,
-            border_color=p["border_soft"], corner_radius=12,
-            text_color=p["text"],
-            scrollbar_button_color=p["scrollbar"],
-            scrollbar_button_hover_color=p["scrollbar_hover"])
-        self.txt_detail.grid(row=0, column=0, sticky="nsew")
-        self.txt_detail.configure(state="disabled")
-
-        btns = ctk.CTkFrame(info_frame, fg_color="transparent")
-        btns.grid(row=1, column=0, sticky="ew", pady=(8, 0))
-        btns.grid_columnconfigure(0, weight=1)
-        btns.grid_columnconfigure(1, weight=1)
+        btns = ctk.CTkFrame(inspector, fg_color="transparent")
+        btns.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
         self._ui_btn(btns, "↗  Открыть на Авито",
                      command=lambda: self._open_current(),
-                     variant="primary", height=34, size=12).grid(
-            row=0, column=0, sticky="ew", padx=(0, 4), pady=(0, 4))
+                     variant="primary", height=34, size=12).pack(
+            fill="x", pady=(0, 4))
         self._ui_btn(btns, "🔗  Копировать ссылку",
                      command=lambda: self._copy_link(),
-                     variant="secondary", height=34, size=12).grid(
-            row=0, column=1, sticky="ew", padx=(4, 0), pady=(0, 4))
+                     variant="secondary", height=32, size=12).pack(
+            fill="x", pady=(0, 4))
         self._ui_btn(btns, "📥  Характеристики с Авито",
                      command=self.fetch_current_details,
-                     variant="secondary", height=34, size=12).grid(
-            row=1, column=0, sticky="ew", padx=(0, 4), pady=(4, 0))
+                     variant="secondary", height=32, size=12).pack(
+            fill="x", pady=(0, 4))
         self.btn_fav = self._ui_btn(
             btns, "⭐  В избранное",
             command=self.toggle_current_favorite,
             variant="gold", height=34, size=12)
-        self.btn_fav.grid(row=1, column=1, sticky="ew", padx=(4, 0),
-                          pady=(4, 0))
+        self.btn_fav.pack(fill="x")
+
+        self.txt_detail = ctk.CTkTextbox(
+            inspector, wrap="word", font=ctk.CTkFont(size=12),
+            fg_color=p["input_bg"], border_width=1,
+            border_color=p["border_soft"], corner_radius=12,
+            text_color=p["text"],
+            scrollbar_button_color=p["scrollbar"],
+            scrollbar_button_hover_color=p["scrollbar_hover"])
+        self.txt_detail.pack(fill="both", expand=True, padx=12,
+                             pady=(10, 8))
+        self.txt_detail.configure(state="disabled")
 
         # ============ строка статуса + прогресс ============
         status = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=14,
                               border_width=1, border_color=p["border_soft"])
-        status.grid(row=2, column=0, columnspan=2, sticky="ew", padx=14,
-                    pady=(0, 12))
+        status.grid(row=1, column=1, columnspan=3, sticky="ew",
+                    padx=(8, 12), pady=(0, 12))
         status.grid_columnconfigure(0, weight=1)
         self.lbl_status = ctk.CTkLabel(
             status, text="Готов к работе — выбери фильтры и нажми «🔍 Поиск».",
@@ -1122,6 +1209,7 @@ class App(ctk.CTk):
         self.progress.grid(row=1, column=0, columnspan=2, sticky="ew",
                            padx=14, pady=(0, 8))
         self.progress.set(0)
+        style_nav(self.tabs.get())
 
     def _make_tree(self, parent, selectmode="browse", on_select=None,
                    sortable=True) -> ttk.Treeview:
@@ -1218,12 +1306,12 @@ class App(ctk.CTk):
                 pass
         for r in range(6):
             try:
-                self.grid_rowconfigure(r, weight=0)
+                self.grid_rowconfigure(r, weight=0, minsize=0)
             except Exception:
                 pass
-        for c in range(3):
+        for c in range(5):
             try:
-                self.grid_columnconfigure(c, weight=0)
+                self.grid_columnconfigure(c, weight=0, minsize=0)
             except Exception:
                 pass
         self._model_picker = None
@@ -2128,7 +2216,9 @@ class App(ctk.CTk):
             self.lbl_photo._label.configure(image="")
         except Exception:
             pass
-        self._photo_image = ctk.CTkImage(light_image=img, dark_image=img, size=(260, 220))
+        _size = (280, 175) if self.theme_key == "modern" else (260, 220)
+        self._photo_image = ctk.CTkImage(light_image=img, dark_image=img,
+                                         size=_size)
         self.lbl_photo.configure(image=self._photo_image, text="")
 
     def _nav_photo(self, step: int):
