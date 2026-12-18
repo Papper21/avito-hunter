@@ -211,6 +211,113 @@ THEME_LABELS = {key: THEMES[key]["name"] for key in THEME_ORDER}
 THEME_LABEL_TO_KEY = {label: key for key, label in THEME_LABELS.items()}
 
 
+class _PopupSelect(ctk.CTkButton):
+    """Кнопка-выпадашка с собственной сеткой значений (без нативного меню Tk).
+
+    Надёжно работает для длинных списков (например, годы выпуска):
+    один клик открывает сетку, выбор — кликом, закрытие — клик мимо/Esc.
+    """
+
+    def __init__(self, master, values, variable, palette_getter, **kwargs):
+        self._values = list(values)
+        self._variable = variable
+        self._palette_getter = palette_getter
+        self._popup = None
+        self._var_trace = self._variable.trace_add("write", self._sync_text)
+        super().__init__(master, text=self._text_value(),
+                         command=self._toggle, **kwargs)
+
+    def _text_value(self) -> str:
+        return f"{self._variable.get()} ▾"
+
+    def _sync_text(self, *_args):
+        try:
+            self.configure(text=self._text_value())
+        except Exception:
+            pass
+
+    def _toggle(self):
+        if self._popup is not None:
+            self.close_popup()
+        else:
+            self._open_popup()
+
+    def _open_popup(self):
+        p = self._palette_getter()
+        top = ctk.CTkToplevel(self)
+        top.overrideredirect(True)
+        try:
+            top.attributes("-topmost", True)
+        except Exception:
+            pass
+        top.configure(fg_color=p["border"])
+        inner = ctk.CTkFrame(top, fg_color=p["picker_bg"], corner_radius=12)
+        inner.pack(padx=1, pady=1)
+        cols = 4
+        current = self._variable.get()
+        for i, val in enumerate(self._values):
+            r, c = divmod(i, cols)
+            selected = val == current
+            btn = ctk.CTkButton(
+                inner, text=val, width=64, height=28, corner_radius=8,
+                fg_color=p["accent"] if selected else p["surface2"],
+                hover_color=p["accent_hover"] if selected else p["card_hover"],
+                text_color=p["accent_text"] if selected else p["text"],
+                font=ctk.CTkFont(size=11,
+                                 weight="bold" if selected else "normal"),
+                command=lambda v=val: self._pick(v))
+            btn.grid(row=r, column=c, padx=3, pady=3, sticky="ew")
+        for c in range(cols):
+            inner.grid_columnconfigure(c, weight=1)
+        top.update_idletasks()
+        w = inner.winfo_reqwidth() + 8
+        h = inner.winfo_reqheight() + 8
+        x = self.winfo_rootx()
+        y = self.winfo_rooty() + self.winfo_height() + 3
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        if x + w > sw:
+            x = max(0, sw - w)
+        if y + h > sh:
+            y = max(0, self.winfo_rooty() - h - 3)
+        top.geometry(f"{w}x{h}+{x}+{y}")
+        top.bind("<Escape>", lambda _e: self.close_popup())
+        top.bind("<Button-1>", self._click_outside)
+        top.focus_force()
+        top.grab_set()
+        self._popup = top
+
+    def _pick(self, value):
+        self._variable.set(value)
+        self.close_popup()
+
+    def _click_outside(self, event):
+        top = self._popup
+        if top is None:
+            return
+        px, py = top.winfo_rootx(), top.winfo_rooty()
+        if not (px <= event.x_root <= px + top.winfo_width()
+                and py <= event.y_root <= py + top.winfo_height()):
+            self.close_popup()
+
+    def close_popup(self):
+        top = self._popup
+        self._popup = None
+        if top is not None:
+            try:
+                top.grab_release()
+                top.destroy()
+            except Exception:
+                pass
+
+    def destroy(self):
+        try:
+            self._variable.trace_remove("write", self._var_trace)
+        except Exception:
+            pass
+        self.close_popup()
+        super().destroy()
+
+
 class _NavTabs:
     """Простые вкладки без верхней панели: переключаются кнопками навигации."""
 
@@ -351,6 +458,7 @@ class App(ctk.CTk):
         self.var_theme = ctk.StringVar(value=THEME_LABELS[self.theme_key])
         self._model_picker = None
         self._model_picker_values = []
+        self._popup_selects: list = []
         self._login_dialog = None
         self._count_labels = {}
         self.tree_all = self.tree_top = None
@@ -440,12 +548,18 @@ class App(ctk.CTk):
         year_frame = ctk.CTkFrame(left, fg_color="transparent")
         year_frame.pack(fill="x", padx=8)
         year_values = available_years()
-        ctk.CTkOptionMenu(year_frame, values=year_values, variable=self.var_ymin,
-                          width=100, height=28, font=ctk.CTkFont(size=12)).pack(
-            side="left", padx=(0, 4))
-        ctk.CTkOptionMenu(year_frame, values=year_values, variable=self.var_ymax,
-                          width=100, height=28, font=ctk.CTkFont(size=12)).pack(
-            side="left", padx=4)
+        p_cls = self.palette
+        for _var, _padx in ((self.var_ymin, (0, 4)), (self.var_ymax, (4, 0))):
+            _sel = _PopupSelect(
+                year_frame, values=year_values, variable=_var,
+                palette_getter=lambda: self.palette,
+                width=100, height=28, corner_radius=10,
+                fg_color=p_cls["surface2"],
+                hover_color=p_cls["card_hover"],
+                text_color=p_cls["text"],
+                font=ctk.CTkFont(size=12))
+            _sel.pack(side="left", padx=_padx)
+            self._popup_selects.append(_sel)
 
         row(left, "RAM, минимум (ГБ)")
         ctk.CTkOptionMenu(left, values=["Любая", "4", "8", "16", "32", "64"],
@@ -973,14 +1087,15 @@ class App(ctk.CTk):
         year_frame = ctk.CTkFrame(body2, fg_color="transparent")
         year_frame.pack(fill="x", padx=10)
         year_values = available_years()
-        self._ui_option(year_frame, values=year_values,
-                        variable=self.var_ymin, width=90, height=30,
-                        font=ctk.CTkFont(size=11)).pack(
-            side="left", fill="x", expand=True, padx=(0, 4))
-        self._ui_option(year_frame, values=year_values,
-                        variable=self.var_ymax, width=90, height=30,
-                        font=ctk.CTkFont(size=11)).pack(
-            side="left", fill="x", expand=True, padx=(4, 0))
+        for _var, _padx in ((self.var_ymin, (0, 4)), (self.var_ymax, (4, 0))):
+            _sel = _PopupSelect(
+                year_frame, values=year_values, variable=_var,
+                palette_getter=lambda: self.palette,
+                width=90, height=30, corner_radius=10,
+                fg_color=p["surface2"], hover_color=p["card_hover"],
+                text_color=p["text"], font=ctk.CTkFont(size=11))
+            _sel.pack(side="left", fill="x", expand=True, padx=_padx)
+            self._popup_selects.append(_sel)
 
         mini_row = ctk.CTkFrame(body2, fg_color="transparent")
         mini_row.pack(fill="x", padx=10, pady=(7, 10))
@@ -1329,6 +1444,7 @@ class App(ctk.CTk):
             except Exception:
                 pass
         self._model_picker = None
+        self._popup_selects = []
         self._login_dialog = None
         self.tree_all = self.tree_top = None
         self.tree_fav = None
@@ -1463,6 +1579,11 @@ class App(ctk.CTk):
     def _close_all_popups(self):
         """Закрыть все открытые выпадающие списки."""
         self._close_model_picker()
+        for sel in getattr(self, "_popup_selects", []):
+            try:
+                sel.close_popup()
+            except Exception:
+                pass
         for widget in (getattr(self, "brand_menu", None),
                        getattr(self, "series_box", None),
                        getattr(self, "city_box", None)):
