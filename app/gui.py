@@ -733,30 +733,11 @@ class App(ctk.CTk):
         p = self.palette
         self.configure(fg_color=p["bg"])
         self.minsize(1240, 720)
-        self.grid_columnconfigure(2, weight=1)
-        self.grid_columnconfigure(3, minsize=350)
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_columnconfigure(2, minsize=350)
         self.grid_rowconfigure(0, weight=1)
 
-        # ============ боковая навигация-рейка ============
-        rail = ctk.CTkFrame(self, width=72, fg_color=p["rail"],
-                            corner_radius=20, border_width=1,
-                            border_color=p["border_soft"])
-        rail.grid(row=0, column=0, rowspan=2, sticky="nsw",
-                  padx=(12, 0), pady=12)
-        rail.grid_propagate(False)
-
-        logo = ctk.CTkFrame(rail, width=42, height=42, corner_radius=21,
-                            fg_color=p["accent"])
-        logo.pack(pady=(14, 2))
-        logo.pack_propagate(False)
-        ctk.CTkLabel(logo, text="💻", font=ctk.CTkFont(size=18),
-                     text_color=p["accent_text"]).place(
-            relx=0.5, rely=0.5, anchor="center")
-        ctk.CTkLabel(rail, text="AH", font=ctk.CTkFont(size=10, weight="bold"),
-                     text_color=p["subtle"]).pack()
-        ctk.CTkFrame(rail, height=1, fg_color=p["border_soft"]).pack(
-            fill="x", padx=12, pady=(10, 8))
-
+        # ============ компактная навигация над таблицей ============
         self._nav_buttons: dict = {}
 
         def style_nav(active_name):
@@ -770,34 +751,51 @@ class App(ctk.CTk):
                                 hover_color=p["surface2"],
                                 text_color=p["muted"])
 
-        main_container = ctk.CTkFrame(self, fg_color="transparent")
-        main_container.grid(row=0, column=2, sticky="nsew", padx=(8, 0),
-                            pady=12)
+        right_wrap = ctk.CTkFrame(self, fg_color="transparent")
+        right_wrap.grid(row=0, column=1, sticky="nsew", padx=(8, 0),
+                        pady=12)
+        right_wrap.grid_columnconfigure(0, weight=1)
+        right_wrap.grid_rowconfigure(1, weight=1)
+
+        nav_bar = ctk.CTkFrame(right_wrap, fg_color=p["rail"], height=46,
+                               corner_radius=14, border_width=1,
+                               border_color=p["border_soft"])
+        nav_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        nav_bar.grid_propagate(False)
+
+        logo = ctk.CTkFrame(nav_bar, width=28, height=28, corner_radius=14,
+                            fg_color=p["accent"])
+        logo.pack(side="left", padx=(10, 7), pady=9)
+        logo.pack_propagate(False)
+        ctk.CTkLabel(logo, text="💻", font=ctk.CTkFont(size=13),
+                     text_color=p["accent_text"]).place(
+            relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(nav_bar, text="Avito Hunter", anchor="w",
+                     font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=p["text"]).pack(side="left", padx=(0, 12))
+
+        def nav_btn(name, icon, label, width=88):
+            b = ctk.CTkButton(
+                nav_bar, text=f"{icon}  {label}", width=width, height=32,
+                corner_radius=10, fg_color="transparent",
+                hover_color=p["surface2"], text_color=p["muted"],
+                font=ctk.CTkFont(size=11, weight="bold"),
+                command=lambda n=name: self.tabs.set(n))
+            b.pack(side="left", padx=3, pady=7)
+            self._nav_buttons[name] = b
+
+        nav_btn("Все объявления", "📋", "Все", 84)
+        nav_btn("🏆 Топ выгодных", "🏆", "Топ", 84)
+        nav_btn("⭐ Избранное", "⭐", "Избранное", 116)
+
+        main_container = ctk.CTkFrame(right_wrap, fg_color="transparent")
+        main_container.grid(row=1, column=0, sticky="nsew")
         main_container.grid_columnconfigure(0, weight=1)
         main_container.grid_rowconfigure(0, weight=1)
         self.tabs = _NavTabs(
             main_container, on_change=style_nav,
             frame_kwargs=dict(fg_color=p["surface"], corner_radius=16,
                               border_width=1, border_color=p["border_soft"]))
-
-        def nav_btn(name, icon, label):
-            b = ctk.CTkButton(
-                rail, text=f"{icon}\n{label}", width=56, height=56,
-                corner_radius=14, fg_color="transparent",
-                hover_color=p["surface2"], text_color=p["muted"],
-                font=ctk.CTkFont(size=10, weight="bold"),
-                command=lambda n=name: self.tabs.set(n))
-            b.pack(pady=3)
-            self._nav_buttons[name] = b
-
-        nav_btn("Все объявления", "📋", "Все")
-        nav_btn("🏆 Топ выгодных", "🏆", "Топ")
-        nav_btn("⭐ Избранное", "⭐", "Избранное")
-        spacer = ctk.CTkFrame(rail, fg_color="transparent")
-        spacer.pack(fill="both", expand=True)
-        self._ui_btn(rail, "❓\nПомощь", command=self.show_help,
-                     variant="ghost", width=56, height=50,
-                     size=10).pack(pady=(4, 12))
 
         def tree_box(parent):
             box = ctk.CTkFrame(parent, fg_color="transparent")
@@ -818,12 +816,12 @@ class App(ctk.CTk):
 
         # ============ панель фильтров (аккордеон) ============
         left = ctk.CTkScrollableFrame(
-            self, width=310, corner_radius=16, fg_color=p["sidebar"],
+            self, width=320, corner_radius=16, fg_color=p["sidebar"],
             border_width=1, border_color=p["border_soft"],
             scrollbar_fg_color=p["sidebar"],
             scrollbar_button_color=p["scrollbar"],
             scrollbar_button_hover_color=p["scrollbar_hover"])
-        left.grid(row=0, column=1, sticky="nsew", padx=(8, 0), pady=12)
+        left.grid(row=0, column=0, sticky="nsew", padx=(12, 0), pady=12)
 
         top_row = ctk.CTkFrame(left, fg_color="transparent")
         top_row.pack(fill="x", padx=10, pady=(10, 4))
@@ -1026,9 +1024,18 @@ class App(ctk.CTk):
                      text_color=p["subtle"], wraplength=270,
                      justify="left").pack(fill="x", padx=12)
 
-        self._ui_btn(left, "🧹  Сбросить данные", command=self.reset_data,
-                     variant="danger_soft", height=32, size=11).pack(
-            fill="x", padx=8, pady=(8, 4))
+        bottom_row = ctk.CTkFrame(left, fg_color="transparent")
+        bottom_row.pack(fill="x", padx=8, pady=(8, 4))
+        bottom_row.grid_columnconfigure(0, weight=1)
+        bottom_row.grid_columnconfigure(1, weight=1)
+        self._ui_btn(bottom_row, "🧹  Сбросить данные",
+                     command=self.reset_data, variant="danger_soft",
+                     height=32, size=11).grid(
+            row=0, column=0, sticky="ew", padx=(0, 3))
+        self._ui_btn(bottom_row, "❓  Как пользоваться",
+                     command=self.show_help, variant="secondary",
+                     height=32, size=11).grid(
+            row=0, column=1, sticky="ew", padx=(3, 0))
 
         stats_box = ctk.CTkFrame(left, fg_color=p["accent_soft"],
                                  corner_radius=12)
@@ -1130,7 +1137,7 @@ class App(ctk.CTk):
         inspector = ctk.CTkFrame(self, width=350, fg_color=p["surface"],
                                  corner_radius=16, border_width=1,
                                  border_color=p["border_soft"])
-        inspector.grid(row=0, column=3, sticky="nsew", padx=(8, 12),
+        inspector.grid(row=0, column=2, sticky="nsew", padx=(8, 12),
                        pady=12)
         inspector.pack_propagate(False)
 
@@ -1190,8 +1197,8 @@ class App(ctk.CTk):
         # ============ строка статуса + прогресс ============
         status = ctk.CTkFrame(self, fg_color=p["surface"], corner_radius=14,
                               border_width=1, border_color=p["border_soft"])
-        status.grid(row=1, column=1, columnspan=3, sticky="ew",
-                    padx=(8, 12), pady=(0, 12))
+        status.grid(row=1, column=0, columnspan=3, sticky="ew",
+                    padx=(12, 12), pady=(0, 12))
         status.grid_columnconfigure(0, weight=1)
         self.lbl_status = ctk.CTkLabel(
             status, text="Готов к работе — выбери фильтры и нажми «🔍 Поиск».",
