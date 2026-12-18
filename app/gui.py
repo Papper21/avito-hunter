@@ -848,7 +848,7 @@ class App(ctk.CTk):
         self.configure(fg_color=p["bg"])
         self.minsize(1240, 720)
         self.grid_columnconfigure(1, weight=1)
-        self.grid_columnconfigure(2, minsize=350)
+        self.grid_columnconfigure(2, minsize=300)
         self.grid_rowconfigure(0, weight=1)
 
         # ============ компактная навигация над таблицей ============
@@ -1256,7 +1256,7 @@ class App(ctk.CTk):
         attach_scroll(cmp_box, self.cmp_tree)
 
         # ============ инспектор объявления (справа) ============
-        inspector = ctk.CTkFrame(self, width=350, fg_color=p["surface"],
+        inspector = ctk.CTkFrame(self, width=300, fg_color=p["surface"],
                                  corner_radius=16, border_width=1,
                                  border_color=p["border_soft"])
         inspector.grid(row=0, column=2, sticky="nsew", padx=(8, 12),
@@ -1268,14 +1268,14 @@ class App(ctk.CTk):
                      text_color=p["accent"]).pack(fill="x", padx=12,
                                                   pady=(12, 6))
         photo_frame = ctk.CTkFrame(inspector, fg_color=p["photo_bg"],
-                                   corner_radius=14, height=200)
+                                   corner_radius=14, height=196)
         photo_frame.pack(fill="x", padx=12)
         photo_frame.pack_propagate(False)
         self.lbl_photo = ctk.CTkLabel(photo_frame, text="🖼\nфото",
-                                      width=280, height=170,
+                                      width=248, height=150,
                                       text_color=p["subtle"],
                                       font=ctk.CTkFont(size=14))
-        self.lbl_photo.place(relx=0.5, rely=0.5, anchor="center")
+        self.lbl_photo.place(relx=0.5, rely=0.42, anchor="center")
         nav_frame = ctk.CTkFrame(photo_frame, fg_color="transparent")
         nav_frame.place(relx=0.5, rely=0.96, anchor="s")
         self._ui_btn(nav_frame, "‹", command=lambda: self._nav_photo(-1),
@@ -2351,7 +2351,17 @@ class App(ctk.CTk):
             self.lbl_photo._label.configure(image="")
         except Exception:
             pass
-        _size = (280, 175) if self.theme_key == "modern" else (260, 220)
+        if self.theme_key == "modern":
+            iw, ih = img.size
+            max_w, max_h = 248, 140
+            if iw > 0 and ih > 0:
+                scale = min(max_w / iw, max_h / ih)
+                _size = (max(1, int(round(iw * scale))),
+                         max(1, int(round(ih * scale))))
+            else:
+                _size = (max_w, max_h)
+        else:
+            _size = (260, 220)
         self._photo_image = ctk.CTkImage(light_image=img, dark_image=img,
                                          size=_size)
         self.lbl_photo.configure(image=self._photo_image, text="")
