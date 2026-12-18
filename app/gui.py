@@ -853,6 +853,17 @@ class App(ctk.CTk):
                      height=32, size=11).grid(
             row=0, column=1, sticky="ew", padx=(3, 0))
 
+        self.btn_login = self._ui_btn(
+            left, "👤  Войти в Авито (обновить сессию)",
+            command=self.start_browser_login, variant="success_soft",
+            height=36, size=12)
+        self.btn_login.pack(fill="x", padx=8, pady=(4, 2))
+        ctk.CTkLabel(left, text="Запросы идут с твоего аккаунта — "
+                                "Авито не блокирует",
+                     anchor="w", font=ctk.CTkFont(size=10),
+                     text_color=p["subtle"], wraplength=270,
+                     justify="left").pack(fill="x", padx=12)
+
         def acc_section(title, opened=True):
             wrap = ctk.CTkFrame(left, fg_color="transparent")
             wrap.pack(fill="x", padx=8, pady=(8, 0))
@@ -1012,17 +1023,6 @@ class App(ctk.CTk):
                      command=self.start_enrich_details,
                      variant="secondary", height=34, size=12).pack(
             fill="x", padx=8, pady=(0, 6))
-
-        self.btn_login = self._ui_btn(
-            left, "👤  Войти в Авито (обновить сессию)",
-            command=self.start_browser_login, variant="success_soft",
-            height=36, size=12)
-        self.btn_login.pack(fill="x", padx=8, pady=(0, 2))
-        ctk.CTkLabel(left, text="Запросы идут с твоего аккаунта — "
-                                "Авито не блокирует",
-                     anchor="w", font=ctk.CTkFont(size=10),
-                     text_color=p["subtle"], wraplength=270,
-                     justify="left").pack(fill="x", padx=12)
 
         bottom_row = ctk.CTkFrame(left, fg_color="transparent")
         bottom_row.pack(fill="x", padx=8, pady=(8, 4))
