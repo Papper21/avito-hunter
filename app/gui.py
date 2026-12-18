@@ -1050,74 +1050,81 @@ class App(ctk.CTk):
         self._count_labels = {}
         page_all = self.tabs.add("Все объявления")
         page_all.grid_columnconfigure(0, weight=1)
+        page_all.grid_rowconfigure(0, weight=0)
         page_all.grid_rowconfigure(1, weight=1)
+        page_all.grid_rowconfigure(2, weight=0)
         bar = ctk.CTkFrame(page_all, fg_color="transparent")
-        bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        bar.grid(row=0, column=0, sticky="ew", padx=12, pady=(6, 2))
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text="Все объявления", anchor="w",
-                     font=ctk.CTkFont(size=18, weight="bold"),
+                     font=ctk.CTkFont(size=14, weight="bold"),
                      text_color=p["text"]).grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(bar, text="клик по столбцу — сортировка",
-                     font=ctk.CTkFont(size=11),
+                     font=ctk.CTkFont(size=10),
                      text_color=p["subtle"]).grid(row=0, column=1, sticky="e")
         box_all = tree_box(page_all)
         box_all.grid(row=1, column=0, sticky="nsew", padx=10)
         self.tree_all = attach_scroll(box_all, self._make_tree(box_all))
         lbl_all = ctk.CTkLabel(page_all, text="", anchor="w",
-                               font=ctk.CTkFont(size=11),
+                               font=ctk.CTkFont(size=10),
                                text_color=p["muted"])
-        lbl_all.grid(row=2, column=0, sticky="w", padx=12, pady=(4, 8))
+        lbl_all.grid(row=2, column=0, sticky="w", padx=12, pady=(2, 4))
         self._count_labels["Все объявления"] = lbl_all
 
         # ============ страница «Топ выгодных» ============
         page_top = self.tabs.add("🏆 Топ выгодных")
         page_top.grid_columnconfigure(0, weight=1)
+        page_top.grid_rowconfigure(0, weight=0)
+        page_top.grid_rowconfigure(1, weight=0)
         page_top.grid_rowconfigure(2, weight=1)
+        page_top.grid_rowconfigure(3, weight=0)
         bar_top = ctk.CTkFrame(page_top, fg_color="transparent")
-        bar_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 2))
+        bar_top.grid(row=0, column=0, sticky="ew", padx=12, pady=(6, 0))
         bar_top.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar_top, text="🏆 Топ выгодных", anchor="w",
-                     font=ctk.CTkFont(size=18, weight="bold"),
+                     font=ctk.CTkFont(size=14, weight="bold"),
                      text_color=p["text"]).grid(row=0, column=0, sticky="w")
         filt = ctk.CTkFrame(bar_top, fg_color="transparent")
         filt.grid(row=0, column=1, sticky="e")
-        ctk.CTkLabel(filt, text="мин. выгода:", font=ctk.CTkFont(size=11),
+        ctk.CTkLabel(filt, text="мин. выгода:", font=ctk.CTkFont(size=10),
                      text_color=p["muted"]).pack(side="left", padx=(0, 6))
         self._ui_option(filt, values=BENEFIT_CHOICES,
-                        variable=self.var_min_benefit, width=135, height=30,
-                        font=ctk.CTkFont(size=11),
+                        variable=self.var_min_benefit, width=130, height=28,
+                        font=ctk.CTkFont(size=10),
                         command=lambda _v: self._refresh_tables()).pack(
             side="left")
         ctk.CTkLabel(page_top,
                      text="Цена ниже средней по такой же модели; при равной "
                           "выгоде выше — мощнее процессор и лучше экран.",
-                     anchor="w", font=ctk.CTkFont(size=11),
+                     anchor="w", font=ctk.CTkFont(size=10),
                      text_color=p["subtle"], justify="left").grid(
-            row=1, column=0, sticky="w", padx=12, pady=(0, 4))
+            row=1, column=0, sticky="w", padx=12, pady=(0, 2))
         box_top = tree_box(page_top)
         box_top.grid(row=2, column=0, sticky="nsew", padx=10)
         self.tree_top = attach_scroll(box_top, self._make_tree(box_top))
         lbl_top = ctk.CTkLabel(page_top, text="", anchor="w",
-                               font=ctk.CTkFont(size=11),
+                               font=ctk.CTkFont(size=10),
                                text_color=p["muted"])
-        lbl_top.grid(row=3, column=0, sticky="w", padx=12, pady=(4, 8))
+        lbl_top.grid(row=3, column=0, sticky="w", padx=12, pady=(2, 4))
         self._count_labels["🏆 Топ выгодных"] = lbl_top
 
         # ============ страница «Избранное» ============
         page_fav = self.tabs.add("⭐ Избранное")
         page_fav.grid_columnconfigure(0, weight=1)
+        page_fav.grid_rowconfigure(0, weight=0)
         page_fav.grid_rowconfigure(1, weight=3)
+        page_fav.grid_rowconfigure(2, weight=0)
         page_fav.grid_rowconfigure(3, weight=2)
         bar_fav = ctk.CTkFrame(page_fav, fg_color="transparent")
-        bar_fav.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 4))
+        bar_fav.grid(row=0, column=0, sticky="ew", padx=12, pady=(6, 2))
         self.lbl_fav_count = ctk.CTkLabel(
             bar_fav, text="⭐ Избранное — 0 шт.", anchor="w",
             justify="left", wraplength=380,
-            font=ctk.CTkFont(size=12), text_color=p["muted"])
+            font=ctk.CTkFont(size=11), text_color=p["muted"])
         self.lbl_fav_count.pack(side="left", padx=(0, 8))
         self._ui_btn(bar_fav, "🗑  Убрать выбранные",
                      command=self._remove_selected_favorites,
-                     variant="danger", height=30, size=11).pack(side="right")
+                     variant="danger", height=28, size=10).pack(side="right")
         fav_box = tree_box(page_fav)
         fav_box.grid(row=1, column=0, sticky="nsew", padx=10)
         self.tree_fav = attach_scroll(
@@ -1125,9 +1132,9 @@ class App(ctk.CTk):
             self._make_tree(fav_box, selectmode="extended",
                             on_select=self._on_fav_select, sortable=False))
         ctk.CTkLabel(page_fav, text="Сравнение выбранных",
-                     anchor="w", font=ctk.CTkFont(size=12, weight="bold"),
+                     anchor="w", font=ctk.CTkFont(size=11, weight="bold"),
                      text_color=p["accent"]).grid(
-            row=2, column=0, sticky="w", padx=12, pady=(8, 2))
+            row=2, column=0, sticky="w", padx=12, pady=(6, 0))
         cmp_box = tree_box(page_fav)
         cmp_box.grid(row=3, column=0, sticky="nsew", padx=10, pady=(0, 8))
         self.cmp_tree = ttk.Treeview(cmp_box, show="headings", height=8)
