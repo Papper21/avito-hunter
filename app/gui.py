@@ -19,7 +19,7 @@ import tkinter as tk
 import webbrowser
 from dataclasses import asdict
 from io import BytesIO
-from tkinter import Menu, filedialog, messagebox, ttk
+from tkinter import Menu, filedialog, font as tkfont, messagebox, ttk
 
 import customtkinter as ctk
 import requests
@@ -44,6 +44,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 COOKIES_PATH = os.path.join(APP_DIR, "session_cookies.json")
 ICON_PATH = os.path.join(APP_DIR, "assets", "icon.png")
+AOI_GIRL_PATH = os.path.join(APP_DIR, "assets", "aoi_girl.png")
 FAVORITES_PATH = os.path.join(APP_DIR, "favorites.json")
 
 BRANDS = [
@@ -412,6 +413,519 @@ class _NavTabs:
         self.frames[name].tkraise()
         if self.on_change:
             self.on_change(name)
+
+
+_AOI_GIRL_SRC = None
+_AOI_GIRL_TRIED = False
+
+
+def _load_aoi_girl():
+    """Загрузить картинку аниме-девушки для фона таблицы (тема Aoi)."""
+    global _AOI_GIRL_SRC, _AOI_GIRL_TRIED
+    if not _AOI_GIRL_TRIED:
+        _AOI_GIRL_TRIED = True
+        try:
+            _AOI_GIRL_SRC = Image.open(AOI_GIRL_PATH).convert("RGBA")
+        except Exception:
+            _AOI_GIRL_SRC = None
+    return _AOI_GIRL_SRC
+
+
+class _AoiTree(tk.Canvas):
+    """Таблица для светлой темы Aoi, нарисованная на Canvas.
+
+    Сквозь строки виден фон с аниме-девушкой, а текст таблицы рисуется
+    поверх неё. Поддерживает те же методы, что и ttk.Treeview в этом
+    приложении: колонки, сортировку по клику на заголовок, выделение
+    строк (в т.ч. Ctrl+клик), теги, прокрутку и контекстное меню.
+    """
+
+    def __init__(self, parent, palette, columns=(), selectmode="browse"):
+        super().__init__(parent, bg=palette["tree_bg"],
+                         highlightthickness=0, bd=0)
+        self.palette = palette
+        self.selectmode = selectmode
+        self._header_h = 30
+        self._row_h = int(palette.get("rowheight", 31))
+        self._columns = list(columns)
+        self._col_cfg = {
+            c: {"width": 100, "anchor": "w", "stretch": False,
+                "text": c, "command": ""}
+            for c in self._columns
+        }
+        self._items: dict[str, dict] = {}
+        self._order: list[str] = []
+        self._selected: set[str] = set()
+        self._anchor: str | None = None
+        self._tags: dict[str, dict] = {}
+        self._top_row = 0
+        self._xoffset = 0
+        self._total_w = 0
+        self._col_x: list[tuple[str, int, int]] = []
+        self._xscrollcommand = None
+        self._yscrollcommand = None
+        self._redraw_scheduled = False
+        self._girl_photo = None
+        self._girl_key = None
+        self._fonts = {
+            "cell": tkfont.Font(family="Segoe UI", size=10),
+            "head": tkfont.Font(family="Segoe UI", size=10, weight="bold"),
+        }
+        self.bind("<Configure>", lambda _e: self._schedule_redraw(),
+                  add="+")
+        self.bind("<Button-1>", self._on_click, add="+")
+        self.bind("<MouseWheel>", self._on_wheel, add="+")
+        self.bind("<Button-4>", lambda _e: self._scroll_rows(-3), add="+")
+        self.bind("<Button-5>", lambda _e: self._scroll_rows(3), add="+")
+
+    # ---- API, совместимый с используемыми методами ttk.Treeview ----
+    def set_xscrollcommand(self, func):
+        self._xscrollcommand = func
+        self._update_scrollbars()
+
+    def set_yscrollcommand(self, func):
+        self._yscrollcommand = func
+        self._update_scrollbars()
+
+    def heading(self, col, text=None, command=None):
+        cfg = self._col_cfg.setdefault(
+            col, {"width": 100, "anchor": "w", "stretch": False,
+                  "text": col, "command": ""})
+        if text is not None:
+            cfg["text"] = text
+        if command is not None:
+            cfg["command"] = command
+        self._schedule_redraw()
+
+    def column(self, col, width=None, anchor=None, stretch=None):
+        cfg = self._col_cfg.setdefault(
+            col, {"width": 100, "anchor": "w", "stretch": False,
+                  "text": col, "command": ""})
+        if width is not None:
+            cfg["width"] = width
+        if anchor is not None:
+            cfg["anchor"] = anchor
+        if stretch is not None:
+            cfg["stretch"] = bool(stretch)
+        self._schedule_redraw()
+        return dict(cfg)
+
+    def tag_configure(self, tag, background=None, foreground=None):
+        cfg = self._tags.setdefault(tag, {})
+        if background is not None:
+            cfg["background"] = background
+        if foreground is not None:
+            cfg["foreground"] = foreground
+        self._schedule_redraw()
+
+    def insert(self, parent, index, iid=None, values=(), tags=()):
+        if iid is None:
+            n = len(self._order) + 1
+            while f"I{n}" in self._items:
+                n += 1
+            iid = f"I{n}"
+        iid = str(iid)
+        if isinstance(values, dict):
+            mapping = {c: values.get(c, "") for c in self._columns}
+        else:
+            vals = list(values or ())
+            mapping = {c: (vals[i] if i < len(vals) else "")
+                       for i, c in enumerate(self._columns)}
+        item = {"values": mapping, "tags": tuple(tags or ())}
+        if iid in self._items:
+            self._items[iid] = item
+        else:
+            self._items[iid] = item
+            if index in ("end", None, ""):
+                self._order.append(iid)
+            else:
+                try:
+                    self._order.insert(int(index), iid)
+                except Exception:
+                    self._order.append(iid)
+        self._schedule_redraw()
+        return iid
+
+    def delete(self, *iids):
+        if not iids:
+            return
+        changed = False
+        for iid in iids:
+            iid = str(iid)
+            if iid in self._items:
+                del self._items[iid]
+                self._selected.discard(iid)
+                try:
+                    self._order.remove(iid)
+                except ValueError:
+                    pass
+                changed = True
+        if changed:
+            if self._anchor not in self._items:
+                self._anchor = None
+            self._schedule_redraw()
+
+    def get_children(self):
+        return tuple(self._order)
+
+    def exists(self, iid):
+        return str(iid) in self._items
+
+    def set(self, iid, col, value):
+        item = self._items.get(str(iid))
+        if item is None:
+            return
+        item["values"][col] = value
+        self._schedule_redraw()
+
+    def selection(self):
+        return tuple(i for i in self._order if i in self._selected)
+
+    def identify_row(self, y):
+        try:
+            y = int(y)
+        except Exception:
+            return ""
+        if y < self._header_h:
+            return ""
+        idx = self._top_row + int((y - self._header_h) // self._row_h)
+        if 0 <= idx < len(self._order):
+            return self._order[idx]
+        return ""
+
+    # ---- прокрутка ----
+    def xview(self, *args):
+        w = max(1, self.winfo_width())
+        total = max(1, self._total_w)
+        if not args:
+            if self._total_w <= w:
+                return (0.0, 1.0)
+            return (self._xoffset / total,
+                    min(1.0, (self._xoffset + w) / total))
+        cmd = args[0]
+        if cmd == "moveto" and len(args) > 1:
+            self._xoffset = int(float(args[1]) * total)
+        elif cmd == "scroll" and len(args) > 1:
+            amount = int(args[1])
+            what = args[2] if len(args) > 2 else "units"
+            step = int(w * 0.8) if what == "pages" else 48
+            self._xoffset += amount * step
+        self._xoffset = max(0, min(self._xoffset,
+                                   max(0, self._total_w - w)))
+        self._schedule_redraw()
+
+    def yview(self, *args):
+        h = max(1, self.winfo_height())
+        vis = max(1, (max(1, h - self._header_h)) // self._row_h)
+        n = len(self._order)
+        if not args:
+            if n <= vis:
+                return (0.0, 1.0)
+            return (self._top_row / n,
+                    min(1.0, (self._top_row + vis) / n))
+        cmd = args[0]
+        if cmd == "moveto" and len(args) > 1:
+            self._top_row = int(round(float(args[1]) * n))
+        elif cmd == "scroll" and len(args) > 1:
+            amount = int(args[1])
+            what = args[2] if len(args) > 2 else "units"
+            step = max(1, vis - 1) if what == "pages" else 1
+            self._top_row += amount * step
+        self._top_row = max(0, min(self._top_row, max(0, n - vis)))
+        self._schedule_redraw()
+
+    def xview_moveto(self, fraction):
+        return self.xview("moveto", fraction)
+
+    def xview_scroll(self, number, what):
+        return self.xview("scroll", number, what)
+
+    def yview_moveto(self, fraction):
+        return self.yview("moveto", fraction)
+
+    def yview_scroll(self, number, what):
+        return self.yview("scroll", number, what)
+
+    def _scroll_rows(self, delta: int):
+        h = max(1, self.winfo_height())
+        vis = max(1, (max(1, h - self._header_h)) // self._row_h)
+        max_top = max(0, len(self._order) - vis)
+        new_top = max(0, min(max_top, self._top_row + delta))
+        if new_top != self._top_row:
+            self._top_row = new_top
+            self._schedule_redraw()
+        return "break"
+
+    def _on_wheel(self, event):
+        if getattr(event, "delta", 0):
+            step = -3 if event.delta > 0 else 3
+            return self._scroll_rows(step)
+        return "break"
+
+    # ---- клики и выделение ----
+    def _on_click(self, event):
+        try:
+            self.focus_set()
+        except Exception:
+            pass
+        if event.y < self._header_h:
+            col = self._col_at(event.x + self._xoffset)
+            if col:
+                cmd = self._col_cfg.get(col, {}).get("command")
+                if callable(cmd):
+                    try:
+                        cmd()
+                    except Exception:
+                        pass
+            return "break"
+        idx = self._top_row + int((event.y - self._header_h) // self._row_h)
+        if not (0 <= idx < len(self._order)):
+            if self._selected:
+                self._selected.clear()
+                self._schedule_redraw()
+                self._emit_select()
+            return "break"
+        iid = self._order[idx]
+        ctrl = bool(getattr(event, "state", 0) & 0x0004)
+        shift = bool(getattr(event, "state", 0) & 0x0001)
+        changed = False
+        if self.selectmode == "extended":
+            if ctrl:
+                if iid in self._selected:
+                    self._selected.discard(iid)
+                else:
+                    self._selected.add(iid)
+                self._anchor = iid
+                changed = True
+            elif shift and self._anchor in self._order:
+                a = self._order.index(self._anchor)
+                b = idx
+                lo, hi = min(a, b), max(a, b)
+                self._selected = set(self._order[lo:hi + 1])
+                changed = True
+            else:
+                changed = self._selected != {iid}
+                self._selected = {iid}
+                self._anchor = iid
+        else:
+            changed = self._selected != {iid}
+            self._selected = {iid}
+            self._anchor = iid
+        if changed:
+            self._schedule_redraw()
+            self._emit_select()
+
+    def _emit_select(self):
+        try:
+            self.event_generate("<<TreeviewSelect>>")
+        except Exception:
+            pass
+
+    def _col_at(self, abs_x):
+        for col, x, w in self._col_x:
+            if x <= abs_x < x + w:
+                return col
+        return None
+
+    # ---- рисование ----
+    def _schedule_redraw(self):
+        if self._redraw_scheduled:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except Exception:
+            return
+        self._redraw_scheduled = True
+        try:
+            self.after_idle(self._redraw)
+        except Exception:
+            self._redraw_scheduled = False
+
+    def _layout_columns(self, w: int):
+        cols = [c for c in self._columns if c in self._col_cfg]
+        widths = [max(30, int(self._col_cfg[c].get("width", 100)))
+                  for c in cols]
+        total = sum(widths)
+        stretch = [i for i, c in enumerate(cols)
+                   if self._col_cfg[c].get("stretch")]
+        if stretch and total < w:
+            extra = w - total
+            share, rem = divmod(extra, len(stretch))
+            for j, i in enumerate(stretch):
+                widths[i] += share + (1 if j < rem else 0)
+            total = sum(widths)
+        self._total_w = total
+        self._xoffset = max(0, min(self._xoffset, max(0, total - w)))
+        x = -self._xoffset
+        self._col_x = []
+        for c, cw in zip(cols, widths):
+            self._col_x.append((c, x, cw))
+            x += cw
+
+    def _update_scrollbars(self):
+        try:
+            w = max(1, self.winfo_width())
+            h = max(1, self.winfo_height())
+        except Exception:
+            return
+        if self._xscrollcommand:
+            if self._total_w <= w:
+                first, last = 0.0, 1.0
+            else:
+                first = self._xoffset / max(1, self._total_w)
+                last = min(1.0,
+                           (self._xoffset + w) / max(1, self._total_w))
+            try:
+                self._xscrollcommand(first, last)
+            except Exception:
+                pass
+        if self._yscrollcommand:
+            n = len(self._order)
+            vis = max(1, (max(1, h - self._header_h)) // self._row_h)
+            if n <= vis:
+                first, last = 0.0, 1.0
+            else:
+                first = self._top_row / n
+                last = min(1.0, (self._top_row + vis) / n)
+            try:
+                self._yscrollcommand(first, last)
+            except Exception:
+                pass
+
+    def _fit_text(self, text: str, font, max_w: int) -> str:
+        if font.measure(text) <= max_w:
+            return text
+        ell = "…"
+        lo, hi = 0, len(text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if font.measure(text[:mid] + ell) <= max_w:
+                lo = mid
+            else:
+                hi = mid - 1
+        return (text[:lo].rstrip() + ell) if lo > 0 else ell
+
+    def _girl_photo_for(self, w: int, body_h: int):
+        key = (w, body_h)
+        if self._girl_key == key and self._girl_photo is not None:
+            return self._girl_photo
+        src = _load_aoi_girl()
+        if src is None:
+            return None
+        max_h = max(40, int(body_h * 0.98))
+        max_w = max(60, int(w * 0.58))
+        sw, sh = src.size
+        if sw <= 0 or sh <= 0:
+            return None
+        scale = min(max_h / sh, max_w / sw)
+        tw = max(1, int(round(sw * scale)))
+        th = max(1, int(round(sh * scale)))
+        try:
+            img = src.resize((tw, th), Image.LANCZOS)
+            alpha = img.getchannel("A").point(
+                lambda v: int(v * 0.68))
+            img.putalpha(alpha)
+            bg = Image.new("RGBA", (tw, th), (255, 255, 255, 255))
+            bg.alpha_composite(img)
+            photo = ImageTk.PhotoImage(bg.convert("RGB"))
+        except Exception:
+            return None
+        self._girl_photo = photo
+        self._girl_key = key
+        return photo
+
+    def _redraw(self):
+        self._redraw_scheduled = False
+        try:
+            if not self.winfo_exists():
+                return
+            w = self.winfo_width()
+            h = self.winfo_height()
+        except Exception:
+            return
+        if w < 4 or h < 4:
+            return
+        self.delete("all")
+        p = self.palette
+        header_h = self._header_h
+        row_h = self._row_h
+        body_h = max(0, h - header_h)
+        self.create_rectangle(0, 0, w, h, fill=p["tree_bg"], outline="")
+        if body_h > 20:
+            photo = self._girl_photo_for(w, body_h)
+            if photo is not None:
+                tw, th = photo.width(), photo.height()
+                x = max(0, (w - tw) // 2)
+                y = header_h + max(0, (body_h - th) // 2)
+                self.create_image(x, y, anchor="nw", image=photo)
+        self._layout_columns(w)
+        vis = max(1, body_h // row_h)
+        max_top = max(0, len(self._order) - vis)
+        if self._top_row > max_top:
+            self._top_row = max_top
+        first = self._top_row
+        font = self._fonts["cell"]
+        for idx in range(first, min(len(self._order), first + vis + 1)):
+            iid = self._order[idx]
+            item = self._items.get(iid)
+            if item is None:
+                continue
+            y = header_h + (idx - self._top_row) * row_h
+            if y >= h or y + row_h <= header_h:
+                continue
+            selected = iid in self._selected
+            fg = p["tree_fg"]
+            bg = None
+            for tag in item.get("tags") or ():
+                tc = self._tags.get(tag)
+                if tc:
+                    if tc.get("foreground"):
+                        fg = tc["foreground"]
+                    if tc.get("background"):
+                        bg = tc["background"]
+            if selected:
+                self.create_rectangle(0, y, w, y + row_h,
+                                      fill=p["tree_sel_bg"], outline="")
+                fg = p["tree_sel_fg"]
+            elif bg:
+                self.create_rectangle(0, y, w, y + row_h, fill=bg,
+                                      outline="", stipple="gray12")
+            values = item["values"]
+            for col, cx, cw in self._col_x:
+                if cx + cw <= 0 or cx >= w:
+                    continue
+                cfg = self._col_cfg.get(col, {})
+                txt = self._fit_text(str(values.get(col, "")), font,
+                                     max(10, cw - 12))
+                if cfg.get("anchor") == "center":
+                    self.create_text(cx + cw / 2, y + row_h / 2,
+                                     text=txt, fill=fg, font=font,
+                                     anchor="center")
+                else:
+                    self.create_text(cx + 6, y + row_h / 2, text=txt,
+                                     fill=fg, font=font, anchor="w")
+        # шапка таблицы поверх фона
+        self.create_rectangle(0, 0, w, header_h,
+                              fill=p["tree_head_bg"], outline="")
+        self.create_line(0, header_h - 1, w, header_h - 1,
+                         fill=p["border"])
+        head_font = self._fonts["head"]
+        for col, cx, cw in self._col_x:
+            if cx + cw <= 0 or cx >= w:
+                continue
+            cfg = self._col_cfg.get(col, {})
+            txt = self._fit_text(str(cfg.get("text", col)), head_font,
+                                 max(10, cw - 10))
+            if cfg.get("anchor") == "center":
+                self.create_text(cx + cw / 2, header_h / 2, text=txt,
+                                 fill=p["tree_head_fg"], font=head_font,
+                                 anchor="center")
+            else:
+                self.create_text(cx + 6, header_h / 2, text=txt,
+                                 fill=p["tree_head_fg"], font=head_font,
+                                 anchor="w")
+        self._update_scrollbars()
 
 
 class App(ctk.CTk):
@@ -1048,7 +1562,17 @@ class App(ctk.CTk):
                 button_color=p["scrollbar"],
                 button_hover_color=p["scrollbar_hover"])
             xsb.grid(row=1, column=0, sticky="ew", pady=(2, 0))
-            tree.configure(xscrollcommand=xsb.set)
+            if isinstance(tree, _AoiTree):
+                tree.set_xscrollcommand(xsb.set)
+                ysb = ctk.CTkScrollbar(
+                    box, orientation="vertical", command=tree.yview,
+                    width=12, corner_radius=6, fg_color=p["surface"],
+                    button_color=p["scrollbar"],
+                    button_hover_color=p["scrollbar_hover"])
+                ysb.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+                tree.set_yscrollcommand(ysb.set)
+            else:
+                tree.configure(xscrollcommand=xsb.set)
             return tree
 
         # ============ панель фильтров (аккордеон) ============
@@ -1475,7 +1999,7 @@ class App(ctk.CTk):
         style_nav(self.tabs.get())
 
     def _make_tree(self, parent, selectmode="browse", on_select=None,
-                   sortable=True) -> ttk.Treeview:
+                   sortable=True) -> tk.Widget:
         p = self.palette
         style = ttk.Style(self)
         style.theme_use("clam")
@@ -1500,8 +2024,12 @@ class App(ctk.CTk):
             "storage": ("SSD", 70), "seller": ("Продавец", 140),
             "date": ("Дата", 100),
         }
-        tree = ttk.Treeview(parent, columns=TREE_COLUMNS, show="headings",
+        if self.theme_key == "aoi":
+            tree = _AoiTree(parent, p, columns=TREE_COLUMNS,
                             selectmode=selectmode)
+        else:
+            tree = ttk.Treeview(parent, columns=TREE_COLUMNS,
+                                show="headings", selectmode=selectmode)
         for col, (text, width) in headers.items():
             cmd = (lambda c=col: self._sort_by(c)) if sortable else ""
             tree.heading(col, text=text, command=cmd)
