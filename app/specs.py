@@ -5,17 +5,32 @@
 видеокарта, поколение.
 """
 
+import html as _html
 import re
 
 from .textnorm import latinize, smart_latinize
 from .years import extract_year
 
+# Кавычки и штрихи, которыми пишут дюймы: " ” “ „ ″ ′ ’ ‘ ´ ＂ и т.п.
+_DIAG_QUOTES = (
+    r"''|′′|[\"“”„‟″′’‘´˝ʺʹ＂＇〃〝〞״«»]|'(?!\d)"
+)
+_DIAG_UNITS = (
+    r"(?:" + _DIAG_QUOTES + r"|"
+    r"дюйм[а-яё]*|"
+    r"inch(?:es)?(?![a-zа-яё0-9])|"
+    r"in(?![a-zа-яё0-9])|"
+    r"д\.)"
+)
+
 # Число + единица диагонали: «16 дюймов», «16-дюймовый», «16.0"»,
-# «16-ти дюймовый», «16 д.», «16 inch», «16in» и т.п.
+# «16-ти дюймовый», «16 д.», «16 (дюймов)», «16 inch», «16in», «(16")»…
 _DIAGONAL_RE = re.compile(
     r"(?<![\d.,])(\d{1,2}(?:[.,]\d+)?)"
-    r"\s*(?:[-–—‒‑−]\s*)?(?:ти\s+)?"
-    r"(?:''(?!\d)|[\"“”„″′’'](?!\d)|дюйм[а-яё]*|inch(?:es)?\b|in\b|д\.)",
+    r"\s*(?:\(\s*)?"
+    r"(?:[-–—‒‑−]\s*)?(?:ти\s+)?"
+    + _DIAG_UNITS +
+    r"(?:\s*\))?",
     re.IGNORECASE,
 )
 
@@ -29,7 +44,7 @@ _BARE_DIAGONAL_RE = re.compile(
 
 # «14 FHD», «15.6 IPS», «13.3 OLED» — число перед словом про экран
 _DIAG_AFTER_RE = re.compile(
-    r"(?<![\d.,])((?:1\d|2[01])(?:[.,]\d+)?)\s*"
+    r"(?<![\d.,:xх×/])(\d{1,2}(?:[.,]\d+)?)\s*"
     r"(?:full[\s-]?hd|fhd\+?|ips(?:[\s-]?level)?|oled|amoled|"
     r"mini[\s-]?led|qhd\+?|uhd|wuxga|wqxga|retina|2k|4k)"
     r"(?![a-zа-яё0-9])",
@@ -41,8 +56,8 @@ _DIAG_BEFORE_RE = re.compile(
     r"(?:экран[а-яё]*|диспле[йяюе][а-яё]*|матриц[а-яё]*|"
     r"диагонал[а-яё]*|screen(?:\s+size)?|display(?:\s+size)?)"
     r"[^\d\n]{0,28}?"
-    r"((?:1\d|2[01])(?:[.,]\d+)?)"
-    r"(?![\d])(?!\s*[:/]\s*\d)"
+    r"(\d{1,2}(?:[.,]\d+)?)"
+    r"(?![\d])(?!\s*[xх×:/]\s*\d)"
     r"(?!\s*(?:гб|gb|тб|tb|кг|kg|ггц|ghz|гц|hz|вт|w|втч|wh|"
     r"мм|mm|см|cm)\b)",
     re.IGNORECASE,
@@ -60,6 +75,16 @@ _DIAG_WORD_PATTERNS = [
     (re.compile(r"\bсемнадцатидюймов\w*", re.IGNORECASE), 17.0),
     (re.compile(r"\bвосемнадцатидюймов\w*", re.IGNORECASE), 18.0),
 ]
+_DIAG_EN_WORDS = {
+    "ten": 10.0, "eleven": 11.0, "twelve": 12.0, "thirteen": 13.0,
+    "fourteen": 14.0, "fifteen": 15.0, "sixteen": 16.0,
+    "seventeen": 17.0, "eighteen": 18.0,
+}
+_DIAG_EN_WORD_RE = re.compile(
+    r"\b(ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|"
+    r"seventeen|eighteen)[\s-]?inch(?:es)?\b",
+    re.IGNORECASE,
+)
 
 
 def _extract_diagonal(text: str) -> float | None:
@@ -69,6 +94,9 @@ def _extract_diagonal(text: str) -> float | None:
     for rx, value in _DIAG_WORD_PATTERNS:
         if rx.search(text):
             return value
+    m = _DIAG_EN_WORD_RE.search(text)
+    if m:
+        return _DIAG_EN_WORDS.get(m.group(1).lower())
     for m in _DIAGONAL_RE.finditer(text):
         val = _clean_number(m.group(1))
         if val is not None and 8 <= val <= 22:
@@ -76,7 +104,7 @@ def _extract_diagonal(text: str) -> float | None:
     for rx in (_DIAG_AFTER_RE, _DIAG_BEFORE_RE, _BARE_DIAGONAL_RE):
         for m in rx.finditer(text):
             val = _clean_number(m.group(1))
-            if val is not None and 10 <= val <= 21.9:
+            if val is not None and 8 <= val <= 22:
                 return round(val, 1)
     return None
 
@@ -238,8 +266,9 @@ def extract_specs(title: str, description: str = "") -> dict:
 
     Возвращает словарь: diagonal, ram, storage, cpu, gpu, resolution, gen.
     """
-    # нормализуем буквы-двойники в смешанных словах («Intеl», «8 GВ», «IРS»)
-    text = smart_latinize(f"{title}\n{description}")
+    # раскодируем HTML-сущности (&quot; -> ", &nbsp; -> пробел) и
+    # буквы-двойники в смешанных словах («Intеl», «8 GВ», «IРS»)
+    text = smart_latinize(_html.unescape(f"{title}\n{description}"))
     specs: dict = {}
 
     # --- диагональ ---

@@ -9,6 +9,7 @@
 можно решить руками в открывшемся окне браузера.
 """
 
+import html as _html
 import json
 import os
 import random
@@ -958,6 +959,7 @@ class AvitoClient:
         desc_steps = iva.get("DescriptionStep") or []
         if desc_steps:
             desc = desc_steps[0].get("payload", {}).get("description") or ""
+            desc = _html.unescape(str(desc))
 
         # фото
         images = []
@@ -1016,7 +1018,7 @@ class AvitoClient:
 
         return Listing(
             id=it.get("id") or 0,
-            title=it.get("title") or "",
+            title=_html.unescape(str(it.get("title") or "")),
             url=BASE_URL + (it.get("urlPath") or ""),
             price=int(price or 0),
             old_price=int(old_price) if old_price else None,
@@ -1178,6 +1180,14 @@ class AvitoClient:
     def parse_item_details(html: str) -> dict:
         """Полное описание и характеристики со страницы объявления."""
         out = {"description": "", "params": {}}
+        diag_param_re = re.compile(
+            r"(?:диагонал[а-яё]*|размер\s+экрана|"
+            r"экран[а-яё]*|дисплей)"
+            r"[^\d\n]{0,24}(\d{1,2}(?:[.,]\d+)?)(?!\d)"
+            r"(?!\s*[xх×:/]\s*\d)"
+            r"\s*(?:[-–—‒]?\s*(?:дюйм[а-яё]*|"
+            r"[\"“”„‟″′’‘＂]|inch(?:es)?|in|д\.))?",
+            re.IGNORECASE)
         try:
             soup = BeautifulSoup(html, "html.parser")
             desc = soup.find(attrs={"data-marker": "item-view/item-description"})
@@ -1209,6 +1219,35 @@ class AvitoClient:
             if box is not None:
                 for li in box.find_all("li"):
                     add_param(li)
+                # если разметка без <li>, достаём диагональ из текста блока
+                if not any(("диагонал" in k.lower()
+                            or "размер экрана" in k.lower())
+                           for k in out["params"]):
+                    box_text = box.get_text(" ", strip=True)
+                    mdiag = diag_param_re.search(box_text)
+                    if mdiag:
+                        out["params"]["Диагональ экрана"] = mdiag.group(1)
+            if not any(("диагонал" in k.lower()
+                        or "размер экрана" in k.lower())
+                       for k in out["params"]):
+                # запасной поиск по подписи «Диагональ экрана» в любом месте
+                for lab in soup.find_all(
+                        string=re.compile(r"Диагональ экрана|Размер экрана",
+                                          re.IGNORECASE)):
+                    el = lab.parent
+                    for _depth in range(3):
+                        if el is None:
+                            break
+                        txt = el.get_text(" ", strip=True)
+                        if txt and len(txt) <= 300:
+                            mdiag = diag_param_re.search(txt)
+                            if mdiag and 8 <= float(
+                                    mdiag.group(1).replace(",", ".")) <= 22:
+                                out["params"]["Диагональ экрана"] = mdiag.group(1)
+                                break
+                        el = el.parent
+                    if "Диагональ экрана" in out["params"]:
+                        break
             if not out["params"]:
                 # запасной вариант: ищем список характеристик по известным названиям
                 known = ("диагонал", "экран", "разрешение", "процессор",

@@ -93,11 +93,46 @@ check("шестнадцатидюймовый",
       extract_specs("Ноут", "Шестнадцатидюймовый экран")["diagonal"], 16.0)
 check("экран 16:10 не диагональ",
       extract_specs("Ноут", "экран 16:10").get("diagonal"), None)
+check("экран 16:9 FHD не диагональ",
+      extract_specs("Ноут", "экран 16:9 FHD IPS").get("diagonal"), None)
+check("экран 16:10 IPS не диагональ",
+      extract_specs("Ноут", "экран 16:10 IPS 120 Гц").get("diagonal"), None)
+check("экран 16x10 IPS не диагональ",
+      extract_specs("Ноут", "экран 16x10 IPS").get("diagonal"), None)
 check("экран 16.0\" в заголовке",
       extract_specs('Ноутбук 16.0" IPS i5', "").get("diagonal"), 16.0)
 check("первое неверное 6, потом 16",
       extract_specs("Ноут", "динамик 6 дюймов, экран 16 дюймов")["diagonal"],
       16.0)
+check("html &quot;", extract_specs("Ноут", "экран 16&quot;").get("diagonal"), 16.0)
+check("html &nbsp;", extract_specs("Ноут", "16&nbsp;дюймов").get("diagonal"), 16.0)
+check("полноширинная кавычка ＂",
+      extract_specs("Ноут", "16＂").get("diagonal"), 16.0)
+check("кавычка ״", extract_specs("Ноут", "16״").get("diagonal"), 16.0)
+check("два штриха ′′", extract_specs("Ноут", "16′′").get("diagonal"), 16.0)
+check("кавычки в скобках", extract_specs("Ноут", 'экран (16")').get("diagonal"),
+      16.0)
+check("16 (дюймов)", extract_specs("Ноут", "экран 16 (дюймов)").get("diagonal"),
+      16.0)
+check("16in", extract_specs("Laptop", "display 16in").get("diagonal"), 16.0)
+check("16 дюйм.", extract_specs("Ноут", "16 дюйм.").get("diagonal"), 16.0)
+check("sixteen-inch", extract_specs("Laptop", "sixteen-inch display").get("diagonal"),
+      16.0)
+check("16дюймовый", extract_specs("Ноут", "16дюймовый экран").get("diagonal"),
+      16.0)
+# все популярные диагонали во всех вариантах записи
+for _raw, _expected in (
+        ("10.1", 10.1), ("11.6", 11.6), ("12.0", 12.0), ("12.5", 12.5),
+        ("13.3", 13.3), ("13.4", 13.4), ("13.5", 13.5), ("14", 14.0),
+        ("14.1", 14.1), ("14.2", 14.2), ("14.5", 14.5), ("15.4", 15.4),
+        ("15.6", 15.6), ("16", 16.0), ("16.0", 16.0), ("16.1", 16.1),
+        ("16.2", 16.2), ("17.3", 17.3), ("18.0", 18.0)):
+    for _fmt in ('{}"', "{}″", "{}”", "{} дюймов", "{} дюймовый экран",
+                 "{}-дюймовый экран", "экран {}", "дисплей: {}", "{} inch",
+                 "{} д."):
+        check(f"диагональ {_raw} [{_fmt}]",
+              extract_specs("Ноут", _fmt.format(_raw)).get("diagonal"),
+              _expected)
 
 print("== SPECS: RAM/SSD ==")
 check("8/256", extract_specs("T480", "8/256")["ram"], 8)
@@ -923,6 +958,25 @@ _nc = AvitoClient.parse_item_details(
     '</ul></div>')
 check("параметр без двоеточия: диагональ",
       _nc["params"].get("Диагональ экрана"), '16.0"')
+_nb = AvitoClient.parse_item_details(
+    '<div data-marker="item-view/item-params">'
+    '<div>Диагональ экрана 16"</div><div>Процессор Intel Core i5</div>'
+    '</div>')
+check("диагональ из текста блока параметров без li",
+      _nb["params"].get("Диагональ экрана"), "16")
+_np = AvitoClient.parse_item_details(
+    '<div class="layout"><span>Диагональ экрана</span>'
+    '<span>16"</span><span>Процессор</span><span>Intel i5</span></div>')
+check("диагональ по подписи вне блока item-params",
+      _np["params"].get("Диагональ экрана"), "16")
+_nd = AvitoClient.parse_item_details(
+    '<div data-marker="item-view/item-description">'
+    '<p>Отличный ноутбук, экран 16&quot;, батарея держит.</p></div>')
+_ld = mk("Ноутбук в отличном состоянии", 30000, "")
+_ld.specs = {}
+apply_item_details(_ld, _nd)
+check("16&quot; в описании карточки",
+      _ld.specs.get("diagonal"), 16.0)
 _lp4 = mk("Ноутбук", 30000)
 _lp4.specs = {}
 apply_item_details(_lp4, {"description": "",
