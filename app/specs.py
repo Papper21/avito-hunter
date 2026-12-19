@@ -10,29 +10,92 @@ import re
 from .textnorm import latinize, smart_latinize
 from .years import extract_year
 
+# Число + единица диагонали: «16 дюймов», «16-дюймовый», «16.0"»,
+# «16-ти дюймовый», «16 д.», «16 inch», «16in» и т.п.
 _DIAGONAL_RE = re.compile(
-    r"(\d{2}(?:[.,]\d+)?)\s*(?:''|\"|”|″|дюйм|diag)", re.IGNORECASE
+    r"(?<![\d.,])(\d{1,2}(?:[.,]\d+)?)"
+    r"\s*(?:[-–—‒‑−]\s*)?(?:ти\s+)?"
+    r"(?:''(?!\d)|[\"“”„″′’'](?!\d)|дюйм[а-яё]*|inch(?:es)?\b|in\b|д\.)",
+    re.IGNORECASE,
 )
 
 # «голая» диагональ: 15.6, 13.3 без слова «дюйм»
 _BARE_DIAGONAL_RE = re.compile(
-    r"(?<![\dруб₽$])(\d{1,2}[.,]\d)\b(?!\s*(?:гб|gb|кг|тыс|руб|₽))",
-    re.IGNORECASE
+    r"(?<![\d.,руб₽$])(\d{1,2}[.,]\d)\b"
+    r"(?!\s*(?:гб|gb|тб|tb|кг|kg|ггц|ghz|гц|hz|вт|w|втч|wh|"
+    r"мм|mm|см|cm|тыс|руб|₽|%|процент))",
+    re.IGNORECASE,
 )
 
 # «14 FHD», «15.6 IPS», «13.3 OLED» — число перед словом про экран
 _DIAG_AFTER_RE = re.compile(
-    r"\b((?:1\d|2[01])(?:[.,]\d+)?)\s*(?:full[\s-]?hd|fhd|ips|oled|qhd|uhd|"
-    r"wuxga|retina|2k|4k)\b",
+    r"(?<![\d.,])((?:1\d|2[01])(?:[.,]\d+)?)\s*"
+    r"(?:full[\s-]?hd|fhd\+?|ips(?:[\s-]?level)?|oled|amoled|"
+    r"mini[\s-]?led|qhd\+?|uhd|wuxga|wqxga|retina|2k|4k)"
+    r"(?![a-zа-яё0-9])",
     re.IGNORECASE,
 )
 
 # «экран 14», «дисплей: 15.6», «диагональ 14.0» — число после слова про экран
 _DIAG_BEFORE_RE = re.compile(
-    r"(?:экран|дисплей|матрица|диагональ)[^\d\n]{0,14}"
-    r"((?:1\d|2[01])(?:[.,]\d+)?)(?!\d)",
+    r"(?:экран[а-яё]*|диспле[йяюе][а-яё]*|матриц[а-яё]*|"
+    r"диагонал[а-яё]*|screen(?:\s+size)?|display(?:\s+size)?)"
+    r"[^\d\n]{0,28}?"
+    r"((?:1\d|2[01])(?:[.,]\d+)?)"
+    r"(?![\d])(?!\s*[:/]\s*\d)"
+    r"(?!\s*(?:гб|gb|тб|tb|кг|kg|ггц|ghz|гц|hz|вт|w|втч|wh|"
+    r"мм|mm|см|cm)\b)",
     re.IGNORECASE,
 )
+
+# Числительные прописью: «шестнадцатидюймовый экран»
+_DIAG_WORD_PATTERNS = [
+    (re.compile(r"\bдесятидюймов\w*", re.IGNORECASE), 10.0),
+    (re.compile(r"\bодиннадцатидюймов\w*", re.IGNORECASE), 11.0),
+    (re.compile(r"\bдвенадцатидюймов\w*", re.IGNORECASE), 12.0),
+    (re.compile(r"\bтринадцатидюймов\w*", re.IGNORECASE), 13.0),
+    (re.compile(r"\bчетырнадцатидюймов\w*", re.IGNORECASE), 14.0),
+    (re.compile(r"\bпятнадцатидюймов\w*", re.IGNORECASE), 15.0),
+    (re.compile(r"\bшестнадцатидюймов\w*", re.IGNORECASE), 16.0),
+    (re.compile(r"\bсемнадцатидюймов\w*", re.IGNORECASE), 17.0),
+    (re.compile(r"\bвосемнадцатидюймов\w*", re.IGNORECASE), 18.0),
+]
+
+
+def _extract_diagonal(text: str) -> float | None:
+    """Найти диагональ экрана в тексте в разных формулировках."""
+    if not text:
+        return None
+    for rx, value in _DIAG_WORD_PATTERNS:
+        if rx.search(text):
+            return value
+    for m in _DIAGONAL_RE.finditer(text):
+        val = _clean_number(m.group(1))
+        if val is not None and 8 <= val <= 22:
+            return round(val, 1)
+    for rx in (_DIAG_AFTER_RE, _DIAG_BEFORE_RE, _BARE_DIAGONAL_RE):
+        for m in rx.finditer(text):
+            val = _clean_number(m.group(1))
+            if val is not None and 10 <= val <= 21.9:
+                return round(val, 1)
+    return None
+
+
+def _parse_diag_param(value: str) -> float | None:
+    """Диагональ из значения параметра Авито: «16», «16.0"», «16 дюймов»."""
+    s = str(value or "").strip()
+    if not s or re.search(r"\d{3,4}\s*[xх×]\s*\d{3,4}", s):
+        return None
+    m = re.search(r"(\d{1,2}(?:[.,]\d+)?)", s)
+    if not m:
+        return None
+    try:
+        val = float(m.group(1).replace(",", "."))
+    except ValueError:
+        return None
+    if 8 <= val <= 22:
+        return round(val, 1)
+    return None
 
 # RAM: «8 гб озу», «оперативной памяти 16 ГБ», «RAM 8gb», «16/512»
 _RAM_RE = [
@@ -180,19 +243,9 @@ def extract_specs(title: str, description: str = "") -> dict:
     specs: dict = {}
 
     # --- диагональ ---
-    m = _DIAGONAL_RE.search(text)
-    if m:
-        val = _clean_number(m.group(1))
-        if val and 8 <= val <= 22:
-            specs["diagonal"] = round(val, 1)
-    if "diagonal" not in specs:
-        for rx in (_DIAG_AFTER_RE, _DIAG_BEFORE_RE, _BARE_DIAGONAL_RE):
-            m = rx.search(text)
-            if m:
-                val = _clean_number(m.group(1))
-                if val and 10 <= val <= 21.9:
-                    specs["diagonal"] = round(val, 1)
-                    break
+    diag = _extract_diagonal(text)
+    if diag is not None:
+        specs["diagonal"] = diag
 
     # --- RAM ---
     m = _first_match(_RAM_RE, text)
@@ -306,12 +359,13 @@ def apply_item_details(listing, details: dict) -> None:
             m = re.search(r"\b(20[12]\d)\b", sv)
             if m:
                 year_from_params = int(m.group(1))
-        if "диагонал" in kl:
-            m = re.search(r"(\d{1,2}(?:[.,]\d+)?)", sv)
-            if m:
-                val = float(m.group(1).replace(",", "."))
-                if 8 <= val <= 22:
-                    merged["diagonal"] = round(val, 1)
+        if ("диагонал" in kl or "размер экрана" in kl
+                or "диагональ дисплея" in kl
+                or (kl.strip() in ("экран", "дисплей")
+                    and re.search(r"дюйм|inch|[\"“”„″′’']", sv, re.I))):
+            diag_val = _parse_diag_param(sv)
+            if diag_val is not None:
+                merged["diagonal"] = diag_val
         elif "оперативн" in kl or ("озу" in kl and "объем" not in kl):
             m = re.search(r"(\d{1,3})", sv)
             if m and 1 <= int(m.group(1)) <= 128:

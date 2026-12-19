@@ -1183,15 +1183,48 @@ class AvitoClient:
             desc = soup.find(attrs={"data-marker": "item-view/item-description"})
             if desc:
                 out["description"] = desc.get_text("\n", strip=True)
+            def add_param(li):
+                txt = li.get_text(" ", strip=True)
+                if ":" in txt or "：" in txt:
+                    sep = ":" if ":" in txt else "："
+                    k, v = txt.split(sep, 1)
+                else:
+                    parts = [p.strip(" :：") for p in li.stripped_strings
+                             if p.strip(" :：")]
+                    if len(parts) < 2:
+                        return
+                    k, v = parts[0], " ".join(parts[1:])
+                k = re.sub(r"\s+", " ", k).strip()
+                v = re.sub(r"\s+", " ", v).strip()
+                if k and v and k not in out["params"]:
+                    out["params"][k] = v
+
             box = soup.find(attrs={"data-marker": "item-view/item-params"})
-            if box:
+            if box is None:
+                for marker in ("item-view/item-details",
+                               "item-view/item-params-list"):
+                    box = soup.find(attrs={"data-marker": marker})
+                    if box is not None:
+                        break
+            if box is not None:
                 for li in box.find_all("li"):
+                    add_param(li)
+            if not out["params"]:
+                # запасной вариант: ищем список характеристик по известным названиям
+                known = ("диагонал", "экран", "разрешение", "процессор",
+                         "оператив", "озу", "накопит", "ssd", "видеокарт",
+                         "матриц", "частота", "год выпуска", "модель",
+                         "бренд", "вес", "графическ")
+                for li in soup.find_all("li"):
+                    if len(out["params"]) >= 40:
+                        break
                     txt = li.get_text(" ", strip=True)
-                    if ":" in txt:
-                        k, v = txt.split(":", 1)
-                        k, v = k.strip(), v.strip()
-                        if k and v:
-                            out["params"][k] = v
+                    if ":" not in txt and "：" not in txt and \
+                            len(list(li.stripped_strings)) < 2:
+                        continue
+                    key = txt.split(":")[0].split("：")[0].lower()
+                    if any(w in key for w in known):
+                        add_param(li)
         except Exception:
             pass
         return out

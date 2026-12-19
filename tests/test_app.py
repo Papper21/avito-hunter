@@ -22,7 +22,8 @@ from app.deals import (analyze_market, find_model_token, model_key,
                        top_deals)
 from app.models import Listing
 from app.rank import cpu_score, gpu_score, screen_score
-from app.specs import extract_gpu_from, extract_specs, latinize
+from app.specs import (apply_item_details, extract_gpu_from, extract_specs,
+                       latinize)
 from app.suggest import alternatives
 
 PASS = 0
@@ -69,6 +70,34 @@ check("не путать с ценой", extract_specs("Ноут", "цена 15.
 check("не путать с весом", extract_specs("Ноут", "вес 15.6 кг").get("diagonal"), None)
 check("не путать с ГБ", extract_specs("Ноут", "15.6 gb").get("diagonal"), None)
 check("14'' два апострофа", extract_specs("Ноут", "14''")["diagonal"], 14.0)
+check("16-дюймовый экран",
+      extract_specs("Ноут", "16-дюймовый экран")["diagonal"], 16.0)
+check("16.0-дюймовый дисплей",
+      extract_specs("Ноут", "16.0-дюймовый дисплей")["diagonal"], 16.0)
+check("16 дюймовый экран",
+      extract_specs("Ноут", "16 дюймовый экран")["diagonal"], 16.0)
+check("16-ти дюймовый ноутбук",
+      extract_specs("Ноут", "16-ти дюймовый ноутбук")["diagonal"], 16.0)
+check("16 — дюймовый", extract_specs("Ноут", "16 — дюймовый")["diagonal"], 16.0)
+check("16 д.", extract_specs("Ноут", "экран 16 д.")["diagonal"], 16.0)
+check("16-inch", extract_specs("Laptop", "16-inch display")["diagonal"], 16.0)
+check("16 inches", extract_specs("Laptop", "16 inches")["diagonal"], 16.0)
+check("16 in", extract_specs("Laptop", "display 16 in")["diagonal"], 16.0)
+check("16.0″", extract_specs("Ноут", "16.0″")["diagonal"], 16.0)
+check("16’", extract_specs("Ноут", "экран 16’")["diagonal"], 16.0)
+check("диагональ экрана: 16",
+      extract_specs("Ноут", "Диагональ экрана: 16")["diagonal"], 16.0)
+check("размер экрана 16.0\"",
+      extract_specs("Ноут", "Размер экрана: 16.0\"")["diagonal"], 16.0)
+check("шестнадцатидюймовый",
+      extract_specs("Ноут", "Шестнадцатидюймовый экран")["diagonal"], 16.0)
+check("экран 16:10 не диагональ",
+      extract_specs("Ноут", "экран 16:10").get("diagonal"), None)
+check("экран 16.0\" в заголовке",
+      extract_specs('Ноутбук 16.0" IPS i5', "").get("diagonal"), 16.0)
+check("первое неверное 6, потом 16",
+      extract_specs("Ноут", "динамик 6 дюймов, экран 16 дюймов")["diagonal"],
+      16.0)
 
 print("== SPECS: RAM/SSD ==")
 check("8/256", extract_specs("T480", "8/256")["ram"], 8)
@@ -870,6 +899,36 @@ check("экран 1920x1080 не диагональ",
       extract_specs("Ноут", "экран 1920x1080").get("diagonal"), None)
 check("экран 144hz не диагональ",
       extract_specs("Ноут", "экран 144hz").get("diagonal"), None)
+_lp = mk("Ноутбук", 30000)
+_lp.specs = {}
+apply_item_details(_lp, {"description": "16-дюймовый экран",
+                         "params": {"Размер экрана": "16.0\""}})
+check("диагональ из параметра Размер экрана", _lp.specs.get("diagonal"), 16.0)
+_lp2 = mk("Ноутбук", 30000)
+_lp2.specs = {}
+apply_item_details(_lp2, {"description": "",
+                          "params": {"Экран": "16\""}})
+check("диагональ из параметра Экран", _lp2.specs.get("diagonal"), 16.0)
+_lp3 = mk("Ноутбук", 30000)
+_lp3.specs = {}
+apply_item_details(_lp3, {"description": "",
+                          "params": {"Разрешение экрана": "1920x1080"}})
+check("разрешение не становится диагональю",
+      _lp3.specs.get("diagonal"), None)
+# карточка без двоеточия в параметрах
+_nc = AvitoClient.parse_item_details(
+    '<div data-marker="item-view/item-params"><ul>'
+    '<li><span>Диагональ экрана</span><span>16.0"</span></li>'
+    '<li><span>Оперативная память</span><span>16 ГБ</span></li>'
+    '</ul></div>')
+check("параметр без двоеточия: диагональ",
+      _nc["params"].get("Диагональ экрана"), '16.0"')
+_lp4 = mk("Ноутбук", 30000)
+_lp4.specs = {}
+apply_item_details(_lp4, {"description": "",
+                          "params": {"Диагональ экрана": '16.0"'}})
+check("диагональ из параметра без двоеточия",
+      _lp4.specs.get("diagonal"), 16.0)
 
 print("== DETAILS: страница объявления ==")
 from app.specs import apply_item_details
