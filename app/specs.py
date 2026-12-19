@@ -285,9 +285,14 @@ def apply_item_details(listing, details: dict) -> None:
     merged = dict(getattr(listing, "specs", None) or {})
     merged.update(extracted)  # полное описание точнее, чем обрезанное в поиске
     # точечно из параметров Авито (там значения точные)
+    year_from_params = None
     for k, v in params.items():
         kl = str(k).lower()
         sv = str(v)
+        if "год" in kl:
+            m = re.search(r"\b(20[12]\d)\b", sv)
+            if m:
+                year_from_params = int(m.group(1))
         if "диагонал" in kl:
             m = re.search(r"(\d{1,2}(?:[.,]\d+)?)", sv)
             if m:
@@ -304,11 +309,15 @@ def apply_item_details(listing, details: dict) -> None:
                 val = int(m.group(1))
                 if 32 <= val <= 8192:
                     merged["storage"] = val
-    try:
-        year = extract_year(listing.title, listing.description, merged,
-                            getattr(listing, "model_name", "") or "")
-        if year:
-            merged["year"] = year
-    except Exception:
-        pass
+    if year_from_params:
+        merged["year"] = year_from_params
+    else:
+        try:
+            # используем полное описание ВМЕСТЕ с параметрами Авито
+            year = extract_year(listing.title, combined, merged,
+                                getattr(listing, "model_name", "") or "")
+            if year:
+                merged["year"] = year
+        except Exception:
+            pass
     listing.specs = merged

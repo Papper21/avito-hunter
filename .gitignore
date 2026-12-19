@@ -12,3 +12,6 @@ __pycache__/
 *.zip
 *.tar.gz
 *.log
+
+# Кэш годов выпуска (создаётся автоматически)
+laptop_years.json

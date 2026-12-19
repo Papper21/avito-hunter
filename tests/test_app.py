@@ -1465,6 +1465,105 @@ check("json search: первая страница сразу", _js_events[0][:4]
 check("json search: вторая страница", _js_events[1][:4], (2, 2, 1, 1002))
 check("json search: total передан", _js_events[0][4], 1500)
 
+# ================================================================ YEARWEB
+
+print("== YEARWEB: поиск года на внешних сайтах ==")
+import app.yearweb as _yw
+import tempfile as _tf3
+
+_orig_http = _yw._http_json
+_orig_cache_path = _yw.CACHE_PATH
+_orig_cache = _yw._CACHE
+_orig_misses = set(_yw._MISSES)
+_td3 = _tf3.TemporaryDirectory()
+_yw.CACHE_PATH = os.path.join(_td3.name, "laptop_years.json")
+_yw._CACHE = None
+_yw._MISSES.clear()
+
+_http_log = []
+
+
+def _fake_http(url, params, timeout=5.0):
+    _http_log.append((url, dict(params)))
+    if "laptopmedia.com" in url:
+        q = (params.get("search") or "").lower()
+        if "t480" in q:
+            return [
+                {"date": "2018-05-14",
+                 "title": {"rendered": "The new Lenovo ThinkPad T480 business series – prices, specs"}},
+                {"date": "2018-05-14",
+                 "title": {"rendered": "The new Lenovo ThinkPad T480s business series – prices, specs"}},
+            ]
+        if "elitebook 840 g8" in q:
+            return [
+                {"date": "2021-08-09",
+                 "title": {"rendered": "Inside HP EliteBook 840 G8 – disassembly and upgrade options"}},
+                {"date": "2021-01-13",
+                 "title": {"rendered": "[Specs, Info and Prices] HP’s lightest laptop ever is the EliteBook 840 Aero G8"}},
+            ]
+        if "vivobook 15" in q:
+            return [
+                {"date": "2022-07-07",
+                 "title": {"rendered": "[Comparison] ASUS VivoBook 15 (F1500) vs VivoBook 15 F515 (X515)"}},
+                {"date": "2020-09-10",
+                 "title": {"rendered": "ASUS VivoBook 15 X515EA full review and specs"}},
+            ]
+        if "latitude 7490" in q:
+            return []
+        return []
+    if "wikipedia.org" in url:
+        if params.get("list") == "search":
+            q = (params.get("srsearch") or "").lower()
+            if "latitude" in q:
+                return {"query": {"search": [{"title": "Dell Latitude"}]}}
+            return {"query": {"search": []}}
+        if params.get("prop") == "extracts":
+            if params.get("titles") == "Dell Latitude":
+                return {"query": {"pages": {"1": {"extract":
+                    "==== 2017 ====   ==== 7480 ====   ==== 2018 ====   "
+                    "==== 7490 ====   The Dell Latitude 7490 was released."}}}}
+            return {"query": {"pages": {}}}
+    return {}
+
+
+_yw._http_json = _fake_http
+check("yearweb: T480 -> 2018",
+      _yw.lookup_year("ThinkPad T480", "Ноутбук Lenovo ThinkPad T480 i5 16/512"),
+      2018)
+check("yearweb: кэш сохранён", os.path.exists(_yw.CACHE_PATH), True)
+_n_before = len(_http_log)
+check("yearweb: повтор из кэша без запросов",
+      _yw.lookup_year("ThinkPad T480", "Lenovo ThinkPad T480"), 2018)
+check("yearweb: лишних запросов нет", len(_http_log), _n_before)
+check("yearweb: EliteBook 840 G8 -> 2021",
+      _yw.lookup_year("EliteBook 840 G8", "HP EliteBook 840 G8 i7 16/512"),
+      2021)
+check("yearweb: сравнительные статьи не берём",
+      _yw.lookup_year("VivoBook 15", "ASUS VivoBook 15 X515EA i5 8/256"),
+      2020)
+check("yearweb: Wikipedia fallback Latitude 7490",
+      _yw.lookup_year("Latitude 7490", "Dell Latitude 7490 i5 8/256"), 2018)
+check("yearweb: пустая модель -> None", _yw.lookup_year("—", "Ноутбук"), None)
+check("yearweb: Aero G8 не путается с 840 G8",
+      _yw.lookup_year("EliteBook 840 G8", "HP EliteBook 840 Aero G8 i7"), None)
+
+# apply_item_details: год из параметров Авито и из процессора в параметрах
+lh1 = mk("Ноутбук в отличном состоянии", 30000, "")
+apply_item_details(lh1, {"description": "",
+                         "params": {"Год выпуска": "2021"}})
+check("год из параметров Авито", lh1.specs.get("year"), 2021)
+lh2 = mk("Ноутбук в отличном состоянии", 30000, "")
+apply_item_details(lh2, {"description": "короткое",
+                         "params": {"Процессор": "Intel Core i5-1135G7",
+                                    "Диагональ экрана": "14"}})
+check("год из процессора в параметрах", lh2.specs.get("year"), 2020)
+
+_yw._http_json = _orig_http
+_yw.CACHE_PATH = _orig_cache_path
+_yw._CACHE = _orig_cache
+_yw._MISSES = _orig_misses
+_td3.cleanup()
+
 print()
 print(f"ИТОГО: {PASS} прошло, {FAIL} упало")
 if FAILED:

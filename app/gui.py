@@ -32,6 +32,7 @@ from .cities import ALL_CITIES
 from .deals import analyze_market, extract_model_display, model_key
 from .models import Listing, clean_display_title
 from .parts import filter_laptop_listings, is_part_listing
+from .yearweb import lookup_year as lookup_web_year
 from .power import cpu_power, gpu_power, prefetch_for_listings
 from .rank import screen_score
 from .specs import apply_item_details, extract_specs
@@ -1722,6 +1723,10 @@ class App(ctk.CTk):
     def _filtered(self) -> list[Listing]:
         return [l for l in self.listings if self._filters_pass(l)]
 
+    def _year_filter_active(self) -> bool:
+        return (self._to_int(self.var_ymin.get()) is not None
+                or self._to_int(self.var_ymax.get()) is not None)
+
     def reset_filters(self):
         """Сбросить все фильтры поиска (кроме города/прокси/браузера)."""
         self.var_brand.set("Любой")
@@ -2026,9 +2031,16 @@ class App(ctk.CTk):
                                      "убрано из списка.")
                         else:
                             apply_item_details(l, details)
+                            new_model = extract_model_display(
+                                l.title, l.description)
+                            if new_model and new_model != "—":
+                                l.model_name = new_model
                             if lid in self.favorites:
                                 self._save_favorites()
-                            self._update_row_cells(l)
+                            if self._year_filter_active():
+                                self._refresh_tables()
+                            else:
+                                self._update_row_cells(l)
                             if self._current and self._current.id == lid:
                                 self._show_detail(lid)
                             self.lbl_status.configure(
@@ -2053,7 +2065,10 @@ class App(ctk.CTk):
                     if l is not None:
                         if int(l.id) in self.favorites:
                             self._save_favorites()
-                        self._update_row_cells(l)
+                        if self._year_filter_active():
+                            self._refresh_tables()
+                        else:
+                            self._update_row_cells(l)
                         if self._current and self._current.id == l.id:
                             self._show_detail(l.id)
                 elif kind == "enrich_done":
@@ -2823,28 +2838,33 @@ class App(ctk.CTk):
         if not self.listings:
             messagebox.showinfo("Характеристики", "Сначала выполните поиск.")
             return
+        need_year = self._year_filter_active()
         targets = [l for l in self._filtered()
                    if not (l.specs or {}).get("cpu")
                    or not (l.specs or {}).get("gpu")
-                   or not (l.specs or {}).get("diagonal")][:15]
+                   or not (l.specs or {}).get("diagonal")
+                   or (need_year and not (l.specs or {}).get("year"))][:15]
         if not targets:
             messagebox.showinfo(
                 "Характеристики",
-                "У всех объявлений в текущем списке процессор, видеокарта "
-                "и диагональ уже известны.")
+                "У всех объявлений в текущем списке нужные характеристики "
+                "уже известны.")
             return
         self._enrich_cancel.set()
         self._cancel.clear()
         self._set_searching(True)
         threading.Thread(target=self._enrich_worker,
-                         args=(targets, self._cancel), daemon=True).start()
+                         args=(targets, self._cancel, need_year),
+                         daemon=True).start()
 
     def _start_auto_enrich(self):
         """Автоматически уточнить характеристики для объявлений, где их нет."""
+        need_year = self._year_filter_active()
         targets = [l for l in self.listings
                    if not (l.specs or {}).get("cpu")
                    or not (l.specs or {}).get("gpu")
-                   or not (l.specs or {}).get("diagonal")]
+                   or not (l.specs or {}).get("diagonal")
+                   or (need_year and not (l.specs or {}).get("year"))]
         targets.sort(key=lambda l: (-(l.deviation or 0), l.price))
         if not targets:
             return
@@ -2852,9 +2872,10 @@ class App(ctk.CTk):
         self._enriching = True
         self.btn_stop.configure(state="normal")
         threading.Thread(target=self._enrich_worker,
-                         args=(targets, self._enrich_cancel), daemon=True).start()
+                         args=(targets, self._enrich_cancel, need_year),
+                         daemon=True).start()
 
-    def _enrich_worker(self, targets, cancel_event=None):
+    def _enrich_worker(self, targets, cancel_event=None, need_year=False):
         cancel = cancel_event or self._cancel
         ok = 0
         fails = 0
@@ -2877,9 +2898,26 @@ class App(ctk.CTk):
                 self._q.put(("found_part", l.id))
                 continue
             apply_item_details(l, details)
+            new_model = extract_model_display(l.title, l.description)
+            if new_model and new_model != "—":
+                l.model_name = new_model
+            if need_year and not (l.specs or {}).get("year"):
+                self._q.put(("enrich_progress",
+                             f"🔎 Ищу год выпуска: "
+                             f"{clean_display_title(l.title)[:35]}…",
+                             i - 1, len(targets)))
+                try:
+                    y = lookup_web_year(
+                        l.model_name, l.title, l.description,
+                        (l.specs or {}).get("cpu") or "")
+                except Exception:
+                    y = None
+                if y:
+                    l.specs["year"] = y
             if ((l.specs or {}).get("diagonal")
                     or (l.specs or {}).get("gpu")
-                    or (l.specs or {}).get("cpu")):
+                    or (l.specs or {}).get("cpu")
+                    or (need_year and (l.specs or {}).get("year"))):
                 ok += 1
             self._q.put(("enrich_item_done", l.id))
         self._q.put(("enrich_done", ok, len(targets)))
