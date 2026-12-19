@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import tkinter as tk
 import webbrowser
 from dataclasses import asdict
 from io import BytesIO
@@ -93,7 +94,8 @@ BENEFIT_MAP = {label: 0.0 if "любую" in label else int(label.split("%")[0].
                for label in BENEFIT_CHOICES}
 
 # ---------------------------------------------------------------- оформление
-# Два оформления: современное (по умолчанию) и классическое (прежний вид).
+# Три оформления: современное (по умолчанию), классическое (прежний вид)
+# и светлое Aoi в духе CrystalDiskInfo Aoi Edition (сакура + голубое небо).
 # Переключаются прямо в программе, выбор сохраняется в config.json.
 
 THEMES = {
@@ -152,6 +154,61 @@ THEMES = {
         "scrollbar_hover": "#545460",
         "rowheight": 31,
     },
+    "aoi": {
+        "name": "Aoi",
+        "key": "aoi",
+        "bg": "#f7edf4",
+        "rail": "#eaf5ff",
+        "sidebar": "#fff5fa",
+        "surface": "#ffffff",
+        "surface2": "#e4f1ff",
+        "card": "#fff7fb",
+        "card_hover": "#d3e8ff",
+        "border": "#bcd9f4",
+        "border_soft": "#ecd8e6",
+        "text": "#223247",
+        "muted": "#52647c",
+        "subtle": "#7a8aa0",
+        "accent": "#1f7ad4",
+        "accent_hover": "#3894ec",
+        "accent_text": "#ffffff",
+        "accent_soft": "#e1f0ff",
+        "tab_selected": "#1f7ad4",
+        "tab_selected_hover": "#3894ec",
+        "success": "#22a39b",
+        "success_hover": "#2ab5ac",
+        "success_text": "#ffffff",
+        "success_soft": "#dff5f4",
+        "success_soft_hover": "#c9eeeb",
+        "success_soft_text": "#146b66",
+        "positive_text": "#117d75",
+        "danger": "#d9587a",
+        "danger_hover": "#e66b8b",
+        "danger_text": "#ffffff",
+        "danger_soft_text": "#b23a5c",
+        "gold": "#f08bb8",
+        "gold_hover": "#e876a8",
+        "gold_text": "#3d1428",
+        "input_bg": "#ffffff",
+        "input_border": "#b9d8f3",
+        "tree_bg": "#ffffff",
+        "tree_fg": "#26364b",
+        "tree_head_bg": "#e1f0ff",
+        "tree_head_fg": "#27476b",
+        "tree_head_hover": "#cce4ff",
+        "tree_sel_bg": "#1f7ad4",
+        "tree_sel_fg": "#ffffff",
+        "hot_bg": "#def6ef", "hot_fg": "#14705d",
+        "good_bg": "#e3f1ff", "good_fg": "#1d5c9c",
+        "bad_bg": "#ffe1eb", "bad_fg": "#ad3457",
+        "photo_bg": "#e8f4ff",
+        "picker_bg": "#ffffff",
+        "progress": "#1f7ad4",
+        "progress_bg": "#d8eafb",
+        "scrollbar": "#b9d5ee",
+        "scrollbar_hover": "#9cc3e6",
+        "rowheight": 31,
+    },
     "classic": {
         "name": "Классический",
         "key": "classic",
@@ -208,7 +265,7 @@ THEMES = {
         "rowheight": 27,
     },
 }
-THEME_ORDER = ["modern", "classic"]
+THEME_ORDER = ["modern", "classic", "aoi"]
 THEME_LABELS = {key: THEMES[key]["name"] for key in THEME_ORDER}
 THEME_LABEL_TO_KEY = {label: key for key, label in THEME_LABELS.items()}
 
@@ -365,11 +422,11 @@ class App(ctk.CTk):
         ctk.set_default_color_theme("blue")
         self.theme_key = self._read_theme_pref()
         self.palette = THEMES[self.theme_key]
-        ctk.set_appearance_mode("light" if self.theme_key == "modern"
+        ctk.set_appearance_mode("light" if self.theme_key in ("modern", "aoi")
                                 else "dark")
 
         self.title(f"Avito Hunter {__version__} — поиск выгодных ноутбуков")
-        if self.theme_key == "modern":
+        if self.theme_key in ("modern", "aoi"):
             _w = max(1240, min(1740, self.winfo_screenwidth() - 80))
             _h = max(720, min(980, self.winfo_screenheight() - 80))
             self.geometry(f"{_w}x{_h}")
@@ -793,8 +850,9 @@ class App(ctk.CTk):
             fg, hv, tc = p["surface2"], p["card_hover"], p["text"]
         if bold is None:
             bold = variant in ("primary",)
+        radius = max(10, height // 2) if self.theme_key == "aoi" else 10
         opts = dict(
-            text=text, command=command, height=height, corner_radius=10,
+            text=text, command=command, height=height, corner_radius=radius,
             fg_color=fg, hover_color=hv, text_color=tc,
             font=ctk.CTkFont(size=size,
                              weight="bold" if bold else "normal"))
@@ -803,8 +861,9 @@ class App(ctk.CTk):
 
     def _ui_entry(self, parent, **kwargs):
         p = self.palette
+        radius = 12 if self.theme_key == "aoi" else 10
         opts = dict(
-            height=34, corner_radius=10, border_width=1,
+            height=34, corner_radius=radius, border_width=1,
             fg_color=p["input_bg"], border_color=p["input_border"],
             text_color=p["text"], placeholder_text_color=p["subtle"],
             font=ctk.CTkFont(size=13))
@@ -813,8 +872,9 @@ class App(ctk.CTk):
 
     def _ui_combo(self, parent, **kwargs):
         p = self.palette
+        radius = 12 if self.theme_key == "aoi" else 10
         opts = dict(
-            height=34, corner_radius=10, border_width=1,
+            height=34, corner_radius=radius, border_width=1,
             fg_color=p["input_bg"], border_color=p["input_border"],
             button_color=p["surface2"], button_hover_color=p["card_hover"],
             text_color=p["text"], dropdown_fg_color=p["surface"],
@@ -826,8 +886,9 @@ class App(ctk.CTk):
 
     def _ui_option(self, parent, **kwargs):
         p = self.palette
+        radius = 12 if self.theme_key == "aoi" else 10
         opts = dict(
-            height=34, corner_radius=10,
+            height=34, corner_radius=radius,
             fg_color=p["surface2"], button_color=p["surface2"],
             button_hover_color=p["card_hover"], text_color=p["text"],
             dropdown_fg_color=p["surface"],
@@ -849,9 +910,61 @@ class App(ctk.CTk):
         opts.update(kwargs)
         return ctk.CTkCheckBox(parent, **opts)
 
+    def _draw_aoi_background(self, event=None):
+        """Нежный градиент «сакура → небо» для оформления Aoi."""
+        canvas = getattr(self, "_aoi_bg_canvas", None)
+        if canvas is None:
+            return
+        try:
+            if not canvas.winfo_exists():
+                return
+            w = int(event.width) if event is not None else canvas.winfo_width()
+            h = int(event.height) if event is not None else canvas.winfo_height()
+            if w < 4 or h < 4:
+                return
+            if getattr(self, "_aoi_bg_size", None) == (w, h):
+                return
+            self._aoi_bg_size = (w, h)
+            canvas.delete("all")
+            top = (253, 232, 243)      # розовая сакура
+            bottom = (216, 236, 255)   # светло-голубое небо
+            bands = max(24, min(160, h // 8))
+            for i in range(bands):
+                t = i / max(1, bands - 1)
+                r = int(top[0] + (bottom[0] - top[0]) * t)
+                g = int(top[1] + (bottom[1] - top[1]) * t)
+                b = int(top[2] + (bottom[2] - top[2]) * t)
+                y0 = int(h * i / bands)
+                y1 = int(h * (i + 1) / bands) + 1
+                canvas.create_rectangle(
+                    0, y0, w, y1, outline="",
+                    fill=f"#{r:02x}{g:02x}{b:02x}")
+            # мягкие лепестки/облака по углам, чтобы фон не был плоским
+            for cx, cy, rx, ry, color in (
+                (0.04, 0.10, 0.10, 0.10, "#fbd3e5"),
+                (0.97, 0.08, 0.09, 0.09, "#d9edff"),
+                (0.96, 0.92, 0.12, 0.12, "#fbd9e9"),
+                (0.03, 0.94, 0.10, 0.10, "#dcefff"),
+            ):
+                x, y = w * cx, h * cy
+                canvas.create_oval(
+                    x - w * rx, y - h * ry, x + w * rx, y + h * ry,
+                    outline="", fill=color)
+        except Exception:
+            pass
+
     def _build_ui_modern(self):
         p = self.palette
         self.configure(fg_color=p["bg"])
+        self._aoi_bg_canvas = None
+        self._aoi_bg_size = None
+        if self.theme_key == "aoi":
+            canvas = tk.Canvas(self, highlightthickness=0, bd=0, bg=p["bg"])
+            canvas.place(x=0, y=0, relwidth=1, relheight=1)
+            tk.Misc.lower(canvas)
+            canvas.bind("<Configure>", self._draw_aoi_background)
+            self._aoi_bg_canvas = canvas
+            self.after_idle(self._draw_aoi_background)
         self.minsize(1240, 720)
         self.grid_columnconfigure(1, weight=1)
         self.grid_columnconfigure(2, minsize=300)
@@ -883,12 +996,15 @@ class App(ctk.CTk):
         nav_bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         nav_bar.grid_propagate(False)
 
+        is_aoi = self.theme_key == "aoi"
         logo = ctk.CTkFrame(nav_bar, width=28, height=28, corner_radius=14,
-                            fg_color=p["accent"])
+                            fg_color=p["gold"] if is_aoi else p["accent"])
         logo.pack(side="left", padx=(10, 7), pady=9)
         logo.pack_propagate(False)
-        ctk.CTkLabel(logo, text="💻", font=ctk.CTkFont(size=13),
-                     text_color=p["accent_text"]).place(
+        ctk.CTkLabel(logo, text="🌸" if is_aoi else "💻",
+                     font=ctk.CTkFont(size=13),
+                     text_color=(p["gold_text"] if is_aoi
+                                 else p["accent_text"])).place(
             relx=0.5, rely=0.5, anchor="center")
         ctk.CTkLabel(nav_bar, text="Avito Hunter", anchor="w",
                      font=ctk.CTkFont(size=13, weight="bold"),
@@ -897,7 +1013,8 @@ class App(ctk.CTk):
         def nav_btn(name, icon, label, width=88):
             b = ctk.CTkButton(
                 nav_bar, text=f"{icon}  {label}", width=width, height=32,
-                corner_radius=10, fg_color="transparent",
+                corner_radius=16 if is_aoi else 10,
+                fg_color="transparent",
                 hover_color=p["surface2"], text_color=p["muted"],
                 font=ctk.CTkFont(size=11, weight="bold"),
                 command=lambda n=name: self.tabs.set(n))
@@ -1442,7 +1559,7 @@ class App(ctk.CTk):
         current_id = self._current.id if self._current else None
         self.theme_key = key
         self.palette = THEMES[key]
-        ctk.set_appearance_mode("light" if key == "modern" else "dark")
+        ctk.set_appearance_mode("light" if key in ("modern", "aoi") else "dark")
         self.var_theme.set(THEME_LABELS[key])
         self._close_all_popups()
         for w in list(self.winfo_children()):
@@ -1467,6 +1584,8 @@ class App(ctk.CTk):
         self.tree_fav = None
         self.cmp_tree = None
         self.btn_export = None
+        self._aoi_bg_canvas = None
+        self._aoi_bg_size = None
         self._build_ui()
         if tab_name:
             try:
@@ -2488,7 +2607,7 @@ class App(ctk.CTk):
             self.lbl_photo._label.configure(image="")
         except Exception:
             pass
-        if self.theme_key == "modern":
+        if self.theme_key in ("modern", "aoi"):
             iw, ih = img.size
             max_w, max_h = 248, 140
             if iw > 0 and ih > 0:
