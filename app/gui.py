@@ -23,7 +23,7 @@ from tkinter import Menu, filedialog, font as tkfont, messagebox, ttk
 
 import customtkinter as ctk
 import requests
-from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
+from PIL import Image, ImageTk
 
 from . import __version__
 from . import browsers as browser_registry
@@ -44,7 +44,7 @@ APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_PATH = os.path.join(APP_DIR, "config.json")
 COOKIES_PATH = os.path.join(APP_DIR, "session_cookies.json")
 ICON_PATH = os.path.join(APP_DIR, "assets", "icon.png")
-AOI_GIRL_PATH = os.path.join(APP_DIR, "assets", "aoi_girl.png")
+AOI_GIRL_PATH = os.path.join(APP_DIR, "assets", "aoi_bg.jpg")
 FAVORITES_PATH = os.path.join(APP_DIR, "favorites.json")
 
 BRANDS = [
@@ -807,36 +807,31 @@ class _AoiTree(tk.Canvas):
         return (text[:lo].rstrip() + ell) if lo > 0 else ell
 
     def _girl_photo_for(self, w: int, body_h: int):
+        """Фон таблицы во всю ширину: официальные обои с Аой и окружением."""
         key = (w, body_h)
         if self._girl_key == key and self._girl_photo is not None:
             return self._girl_photo
         src = _load_aoi_girl()
         if src is None:
             return None
-        max_h = max(40, int(body_h * 0.98))
-        max_w = max(60, int(w * 0.58))
         sw, sh = src.size
         if sw <= 0 or sh <= 0:
             return None
-        scale = min(max_h / sh, max_w / sw)
-        tw = max(1, int(round(sw * scale)))
-        th = max(1, int(round(sh * scale)))
         try:
-            img = src.resize((tw, th), Image.LANCZOS)
-            alpha = img.getchannel("A").point(
-                lambda v: int(v * 0.78))
-            # мягко растворяем края картинки в белом фоне таблицы
-            pad = max(8, min(tw, th) // 12)
-            mask = Image.new("L", (tw, th), 0)
-            ImageDraw.Draw(mask).rounded_rectangle(
-                (pad, pad, tw - pad, th - pad),
-                radius=max(8, pad // 2), fill=255)
-            mask = mask.filter(ImageFilter.GaussianBlur(pad * 0.7))
-            alpha = ImageChops.multiply(alpha, mask)
-            img.putalpha(alpha)
-            bg = Image.new("RGBA", (tw, th), (255, 255, 255, 255))
-            bg.alpha_composite(img)
-            photo = ImageTk.PhotoImage(bg.convert("RGB"))
+            # закрываем всю область таблицы (cover), держим Аой по центру
+            scale = max(w / sw, body_h / sh)
+            nw = max(w, int(round(sw * scale)))
+            nh = max(body_h, int(round(sh * scale)))
+            img = src.resize((nw, nh), Image.LANCZOS)
+            ax = int(nw * 0.5)    # Аой по центру широкой панорамы
+            left = max(0, min(nw - w, ax - w // 2))
+            top = max(0, min(nh - body_h, (nh - body_h) // 2))
+            img = img.crop((left, top, left + w, top + body_h))
+            img = img.convert("RGB")
+            # слегка осветляем, чтобы текст таблицы оставался читаемым
+            white = Image.new("RGB", (w, body_h), (255, 255, 255))
+            img = Image.blend(white, img, 0.58)
+            photo = ImageTk.PhotoImage(img)
         except Exception:
             return None
         self._girl_photo = photo
@@ -863,10 +858,7 @@ class _AoiTree(tk.Canvas):
         if body_h > 20:
             photo = self._girl_photo_for(w, body_h)
             if photo is not None:
-                tw, th = photo.width(), photo.height()
-                x = max(0, (w - tw) // 2)
-                y = header_h + max(0, (body_h - th) // 2)
-                self.create_image(x, y, anchor="nw", image=photo)
+                self.create_image(0, header_h, anchor="nw", image=photo)
         self._layout_columns(w)
         vis = max(1, body_h // row_h)
         max_top = max(0, len(self._order) - vis)
