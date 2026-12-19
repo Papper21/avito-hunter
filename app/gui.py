@@ -24,6 +24,7 @@ import customtkinter as ctk
 import requests
 from PIL import Image, ImageTk
 
+from . import __version__
 from . import browsers as browser_registry
 from .avito import AvitoClient, AvitoError
 from .catalog import SERIES_BY_BRAND, models_for
@@ -366,7 +367,7 @@ class App(ctk.CTk):
         ctk.set_appearance_mode("light" if self.theme_key == "modern"
                                 else "dark")
 
-        self.title("Avito Hunter — поиск выгодных ноутбуков")
+        self.title(f"Avito Hunter {__version__} — поиск выгодных ноутбуков")
         if self.theme_key == "modern":
             _w = max(1240, min(1740, self.winfo_screenwidth() - 80))
             _h = max(720, min(980, self.winfo_screenheight() - 80))
