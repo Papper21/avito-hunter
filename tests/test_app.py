@@ -22,7 +22,7 @@ from app.deals import (analyze_market, find_model_token, model_key,
                        top_deals)
 from app.models import Listing
 from app.rank import cpu_score, gpu_score, screen_score
-from app.specs import extract_specs, latinize
+from app.specs import extract_gpu_from, extract_specs, latinize
 from app.suggest import alternatives
 
 PASS = 0
@@ -183,18 +183,51 @@ check("яркость кап 600", screen_score({"brightness": 1000}), 60)
 print("== DEALS: model_key ==")
 check("thinkpad t480", model_key("Lenovo ThinkPad T480 i5"), "thinkpad t480")
 check("thinkpad t14 gen2", model_key("ThinkPad T14 Gen 2 Ryzen 5"), "thinkpad t14 gen2")
-check("thinkpad x1", model_key("ThinkPad X1 Carbon Gen 9"), "thinkpad x1 gen9")
-check("ideapad", model_key("Lenovo IdeaPad 3 15IAU7"), "ideapad")
+check("thinkpad x1 carbon", model_key("ThinkPad X1 Carbon Gen 9"),
+      "thinkpad x1 carbon gen9")
+check("thinkpad x1 yoga", model_key("ThinkPad X1 Yoga Gen 6"),
+      "thinkpad x1 yoga gen6")
+check("vivobook 15 код", model_key("ASUS VivoBook 15 X515EA i5-1135G7"),
+      "vivobook 15 x515ea")
+check("nitro 5 код", model_key("Acer Nitro 5 AN515-55 i5-10300H"),
+      "nitro 5 an515")
+check("pavilion gaming 15", model_key("HP Pavilion Gaming 15-cs3000"),
+      "pavilion 15 cs3000 gaming")
+check("galaxy book 3 pro 360",
+      model_key("Samsung Galaxy Book3 Pro 360"),
+      "galaxy book 3 pro 360")
+check("ideapad 3", model_key("Lenovo IdeaPad 3 15IAU7"), "ideapad 3")
+check("ideapad slim 3", model_key("Lenovo IdeaPad Slim 3 15ABR8"),
+      "ideapad 3 slim")
+check("ideapad 5 отдельно", model_key("Lenovo IdeaPad 5 15ALC05"),
+      "ideapad 5")
 check("elitebook g10", model_key("HP EliteBook 840 G10 i5"), "elitebook 840 gen10")
+check("elitebook aero", model_key("HP EliteBook 840 Aero G8"),
+      "elitebook 840 aero gen8")
 check("probook g8", model_key("HP ProBook 450 G8"), "probook 450 gen8")
 check("latitude 7490", model_key("Dell Latitude 7490 i7"), "latitude 7490")
 check("macbook air m1", model_key("MacBook Air M1 2020"), "macbook air m1 2020")
 check("macbook pro m3", model_key("MacBook Pro 14 M3"), "macbook pro 14 m3")
-check("legion", model_key("Lenovo Legion 5 15ACH6H"), "legion")
+check("legion 5", model_key("Lenovo Legion 5 15ACH6H"), "legion 5")
+check("legion 5 pro", model_key("Lenovo Legion 5 Pro 16ACH6H"),
+      "legion 5 pro")
+check("legion pro 5", model_key("Lenovo Legion Pro 5 16ARX8"),
+      "legion 5 pro")
+check("legion slim 5", model_key("Lenovo Legion Slim 5 16AHP9"),
+      "legion 5 slim")
+check("legion 7 отдельно", model_key("Lenovo Legion 7 16ACHg6"), "legion 7")
+check("rog strix g15", model_key("ASUS ROG Strix G15"), "rog g15 strix")
+check("rog zephyrus g15", model_key("ASUS ROG Zephyrus G15"),
+      "rog g15 zephyrus")
 check("gf63", model_key("MSI GF63 Thin i5"), "gf63")
 check("без модели", model_key("Ноутбук Lenovo в отличном состоянии"),
      "ноутбук lenovo в отличном состоянии")
 check("не rtx", find_model_token("Ноутбук RTX 3050"), "")
+check("gpu bare 1650", extract_gpu_from("Legion 5 16/512 1650"),
+      "gtx 1650")
+check("gpu bare 3060", extract_gpu_from("Nitro 5 3060 ti"), "rtx 3060 ti")
+check("gpu bare не из кода модели",
+      extract_gpu_from("HP Pavilion 15-eg2050"), None)
 check("не 8gb", find_model_token("Ноутбук 8GB RAM"), "")
 check("x220", find_model_token("Thinkpad X220"), "x220")
 check("t14s", find_model_token("ThinkPad T14s Gen 3"), "t14s")
@@ -211,15 +244,119 @@ check_true("медиана группы", items[0].market_price == 20500)
 check_true("дешевле рынка", items[3].deviation > 0)
 check_true("дороже рынка", items[2].deviation < 0)
 check("топ содержит дешёвый", top_deals(items)[0], items[3])
+check("топ не включает объявления без рынка",
+      top_deals([mk("ThinkPad T480", 15000)], 0.0), [])
 check("пусто не падает", analyze_market([])["total"], 0)
 
-# малая группа — фолбэк на бренд/глобальную медиану
+# малая группа не получает выдуманную цену по всей серии
 solo = [mk("ThinkPad T480 i5", 20000), mk("ThinkPad X220 i5", 10000),
         mk("ThinkPad X220 i5", 12000), mk("ThinkPad X220 i5", 11000)]
 analyze_market(solo)
-check_true("малая группа получает рыночную цену", solo[0].market_price is not None)
+check("одиночное объявление без рынка", solo[0].market_price, None)
+check("одиночное объявление без выгоды", solo[0].deviation, 0.0)
 check_true("медиана группы X220", solo[1].market_price == 11000)
 check("групп с >=3 объявлениями", analyze_market(solo)["groups"], 1)
+
+print("== DEALS: рыночная цена — Legion и разные конфигурации ==")
+def mk_full(title, price, **specs):
+    l = mk(title, price)
+    l.model_key = model_key(title)
+    l.specs.update(specs)
+    return l
+
+leg = [
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 33000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 35000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 37000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 RTX 3060", 80000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 RTX 3060", 85000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 RTX 3060", 90000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 7 16ACHg6 i7-11800H 32/1TB RTX 4080", 175000,
+            cpu="Intel Core i7-11800H", gpu="rtx 4080", ram=32,
+            storage=1024, diagonal=16),
+    mk_full("Lenovo Legion 7 16ACHg6 i7-11800H 32/1TB RTX 4080", 179000,
+            cpu="Intel Core i7-11800H", gpu="rtx 4080", ram=32,
+            storage=1024, diagonal=16),
+    mk_full("Lenovo Legion 7 16ACHg6 i7-11800H 32/1TB RTX 4080", 185000,
+            cpu="Intel Core i7-11800H", gpu="rtx 4080", ram=32,
+            storage=1024, diagonal=16),
+]
+st = analyze_market(leg)
+check("Legion 5 GTX 1650: рынок своей группы", leg[0].market_price, 35000)
+check_true("Legion 5 GTX 1650 за 33к — выгодный", leg[0].deviation > 0)
+check("Legion 5 RTX 3060: рынок своей группы", leg[3].market_price, 85000)
+check("Legion 7 RTX 4080: рынок своей группы", leg[6].market_price, 179000)
+check_true("RTX 3060 не влияет на цену GTX 1650",
+           leg[0].market_price != 179000)
+check("групп моделей", st["groups"], 2)
+# объявление без видеокарты не сравниваем со смешанной серией Legion
+unk = mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512", 60000,
+              cpu="Intel Core i5-10300H", ram=16, storage=512,
+              diagonal=15.6)
+leg2 = leg + [unk]
+analyze_market(leg2)
+check("Legion без GPU не получает ложный рынок", unk.market_price, None)
+# объявление без GPU не сравниваем и с моделью, где известна только
+# дискретная карта (оно может быть другой конфигурацией)
+mixed_unknown = [
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 33000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 35000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 GTX 1650", 37000,
+            cpu="Intel Core i5-10300H", gpu="gtx 1650", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512", 90000,
+            cpu="Intel Core i5-10300H", ram=16, storage=512,
+            diagonal=15.6),
+]
+analyze_market(mixed_unknown)
+check("Legion без GPU при известной дискретной — без рынка",
+      mixed_unknown[3].market_price, None)
+check("известные GTX 1650 по-прежнему со своей ценой",
+      mixed_unknown[0].market_price, 35000)
+# одиночный необычный ноут не получает цену по серии/бренду
+lonely = [mk_full("Lenovo Legion 5 15ACH6H i5-10300H 8/256 GTX 1650",
+                  33000, cpu="Intel Core i5-10300H", gpu="gtx 1650",
+                  ram=8, storage=256)]
+analyze_market(lonely)
+check("одиночный Legion без рынка", lonely[0].market_price, None)
+# одна и та же модель, но разные объёмы памяти: при малом числе
+# строгих совпадений берём группу «модель + GPU + CPU»
+ramgrp = [
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 RTX 3060", 80000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 16/512 RTX 3060", 84000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=16,
+            storage=512, diagonal=15.6),
+    mk_full("Lenovo Legion 5 15ACH6H i5-10300H 32/1TB RTX 3060", 90000,
+            cpu="Intel Core i5-10300H", gpu="rtx 3060", ram=32,
+            storage=1024, diagonal=15.6),
+]
+analyze_market(ramgrp)
+check_true("фолбэк по модели+GPU+CPU работает",
+           all(x.market_price is not None for x in ramgrp))
+# один дорогой выброс не ломает медиану
+outl = [mk("ThinkPad T480 i5", 20000), mk("ThinkPad T480 i5", 21000),
+        mk("ThinkPad T480 i5", 22000), mk("ThinkPad T480 i5", 19000),
+        mk("ThinkPad T480 i5", 180000)]
+analyze_market(outl)
+check("выброс 180к не сдвигает рынок T480", outl[0].market_price, 20500)
 
 # ================================================================ SUGGEST
 

@@ -89,6 +89,19 @@ def extract_gpu_from(text: str) -> str | None:
         if m.group(3):
             g += " " + m.group(3).lower()
         return g
+    # «голый» номер видеокарты в заголовке: «Legion 5 16/512 1650»
+    m = re.search(
+        r"(?<![a-z0-9])(1050|1650|1660|2050|2060|2070|2080|"
+        r"3050|3060|3070|3080|4050|4060|4070|4080|4090|"
+        r"5050|5060|5070|5080|5090)(?:\s*(ti|super))?(?![a-z0-9])",
+        text, re.IGNORECASE)
+    if m:
+        num = int(m.group(1))
+        prefix = "gtx" if num in (1050, 1650, 1660) else "rtx"
+        g = f"{prefix} {num}"
+        if m.group(2):
+            g += " " + m.group(2).lower()
+        return g
     # NVIDIA MX
     m = re.search(r"\bmx\s*(\d{3})\b", text, re.IGNORECASE)
     if m:

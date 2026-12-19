@@ -464,6 +464,8 @@ class _AoiTree(tk.Canvas):
         self._col_x: list[tuple[str, int, int]] = []
         self._xscrollcommand = None
         self._yscrollcommand = None
+        self._last_xfrac = None
+        self._last_yfrac = None
         self._redraw_scheduled = False
         self._girl_photo = None
         self._girl_key = None
@@ -481,10 +483,12 @@ class _AoiTree(tk.Canvas):
     # ---- API, совместимый с используемыми методами ttk.Treeview ----
     def set_xscrollcommand(self, func):
         self._xscrollcommand = func
+        self._last_xfrac = None
         self._update_scrollbars()
 
     def set_yscrollcommand(self, func):
         self._yscrollcommand = func
+        self._last_yfrac = None
         self._update_scrollbars()
 
     def heading(self, col, text=None, command=None):
@@ -771,27 +775,31 @@ class _AoiTree(tk.Canvas):
             return
         if self._xscrollcommand:
             if self._total_w <= w:
-                first, last = 0.0, 1.0
+                frac = (0.0, 1.0)
             else:
-                first = self._xoffset / max(1, self._total_w)
-                last = min(1.0,
-                           (self._xoffset + w) / max(1, self._total_w))
-            try:
-                self._xscrollcommand(first, last)
-            except Exception:
-                pass
+                frac = (self._xoffset / max(1, self._total_w),
+                        min(1.0,
+                            (self._xoffset + w) / max(1, self._total_w)))
+            if frac != self._last_xfrac:
+                self._last_xfrac = frac
+                try:
+                    self._xscrollcommand(*frac)
+                except Exception:
+                    pass
         if self._yscrollcommand:
             n = len(self._order)
             vis = max(1, (max(1, h - self._header_h)) // self._row_h)
             if n <= vis:
-                first, last = 0.0, 1.0
+                frac = (0.0, 1.0)
             else:
-                first = self._top_row / n
-                last = min(1.0, (self._top_row + vis) / n)
-            try:
-                self._yscrollcommand(first, last)
-            except Exception:
-                pass
+                frac = (self._top_row / n,
+                        min(1.0, (self._top_row + vis) / n))
+            if frac != self._last_yfrac:
+                self._last_yfrac = frac
+                try:
+                    self._yscrollcommand(*frac)
+                except Exception:
+                    pass
 
     def _fit_text(self, text: str, font, max_w: int) -> str:
         if font.measure(text) <= max_w:
@@ -2710,14 +2718,14 @@ class App(ctk.CTk):
                                 l.title, l.description)
                             if new_model and new_model != "—":
                                 l.model_name = new_model
+                                try:
+                                    l.model_key = model_key(
+                                        f"{l.title} {new_model}")
+                                except Exception:
+                                    pass
                             if lid in self.favorites:
                                 self._save_favorites()
-                            if self._year_filter_active():
-                                self._refresh_tables()
-                            else:
-                                self._update_row_cells(l)
-                            if self._current and self._current.id == lid:
-                                self._show_detail(lid)
+                            self._recalc_market()
                             self.lbl_status.configure(
                                 text="Характеристики с Авито загружены ✓")
                     else:
@@ -2751,6 +2759,7 @@ class App(ctk.CTk):
                     self._enriching = False
                     if not self._searching:
                         self._set_searching(False)
+                        self._recalc_market()
                         self.progress.stop()
                         self.progress.set(1)
                         self.after(1400, lambda: self.progress.set(0))
@@ -2873,13 +2882,29 @@ class App(ctk.CTk):
             return "bad"
         return ""
 
+    def _recalc_market(self):
+        """Пересчитать рыночные цены после уточнения характеристик."""
+        if not self.listings:
+            return
+        self.stats = analyze_market(self.listings)
+        parts_ex = int(getattr(self, "_parts_excluded", 0) or 0)
+        if parts_ex:
+            self.stats["parts_excluded"] = parts_ex
+        self._refresh_tables()
+        self._refresh_favorites()
+        self._update_stats_label()
+        if (self._current
+                and any(x.id == self._current.id for x in self.listings)):
+            self._show_detail(self._current.id)
+
     def _refresh_tables(self):
         for tree in (self.tree_all, self.tree_top):
             tree.delete(*tree.get_children())
 
         all_items = self._filtered()
         benefit_min = BENEFIT_MAP.get(self.var_min_benefit.get(), 0.0)
-        top_items = [l for l in all_items if l.deviation >= benefit_min]
+        top_items = [l for l in all_items
+                     if l.market_price and l.deviation >= benefit_min]
         # при равной выгоде: мощнее процессор и лучше экран — выше
         top_items.sort(key=lambda l: (
             -round(l.deviation, 1),
@@ -3067,6 +3092,9 @@ class App(ctk.CTk):
                 f"📉 Выгода: {l.deviation:+.1f}% {arrow} — "
                 f"рыночная цена этой модели ~{self._fmt_price(l.market_price)} ₽ "
                 f"(по {l.group_count} похожим объявлениям)")
+        else:
+            lines.append(
+                "📉 Выгода: недостаточно похожих объявлений для оценки")
         lines += [
             "",
             f"⚙️ Характеристики: {l.specs_text()}",
@@ -3577,6 +3605,10 @@ class App(ctk.CTk):
             new_model = extract_model_display(l.title, l.description)
             if new_model and new_model != "—":
                 l.model_name = new_model
+                try:
+                    l.model_key = model_key(f"{l.title} {new_model}")
+                except Exception:
+                    pass
             if need_year and not (l.specs or {}).get("year"):
                 self._q.put(("enrich_progress",
                              f"🔎 Ищу год выпуска: "
