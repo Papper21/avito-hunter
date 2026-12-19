@@ -1381,6 +1381,90 @@ finally:
     browser_registry.BROWSERS = _orig_browsers
 
 
+# ================================================================ JSON SEARCH
+
+print("== AVITO JSON: поиск через /web/1/js/items ==")
+import json as _json
+import urllib.parse as _urlparse
+
+_loc = AvitoClient._parse_slocations(
+    {"result": {"locations": [
+        {"names": {"1": "Москва и МО"}, "id": 107620},
+        {"names": {"1": "Москва"}, "id": 637640},
+    ]}}, "Москва")
+check("slocations: id Москвы", _loc.get("id"), 637640)
+check("slocations: имя", _loc.get("name"), "Москва")
+
+_ju = AvitoClient._json_url(637640, "thinkpad", 20000, 30000, True, 2)
+_q = _urlparse.parse_qs(_urlparse.urlparse(_ju).query)
+check("json url: путь", _urlparse.urlparse(_ju).path, "/web/1/js/items")
+check("json url: locationId", _q.get("locationId"), ["637640"])
+check("json url: categoryId", _q.get("categoryId"), ["98"])
+check("json url: query", _q.get("query"), ["thinkpad"])
+check("json url: priceMin", _q.get("priceMin"), ["20000"])
+check("json url: priceMax", _q.get("priceMax"), ["30000"])
+check("json url: частные user=1", _q.get("user"), ["1"])
+check("json url: page", _q.get("page"), ["2"])
+
+_json_item = {
+    "id": 12345, "title": "Ноутбук Lenovo ThinkPad T480",
+    "urlPath": "/moskva/noutbuki/12345", "priceDetailed": {"value": 30000},
+    "description": "Отличный ноутбук", "images": [], "iva": {},
+}
+_jl, _jt = AvitoClient._parse_json_search(
+    {"catalog": {"items": [_json_item]}, "totalCount": 1500})
+check("json parse: объявлений", len(_jl), 1)
+check("json parse: цена", _jl[0].price, 30000)
+check("json parse: totalCount", _jt, 1500)
+
+
+class _JsonResp:
+    def __init__(self, payload):
+        self.status_code = 200
+        self.text = _json.dumps(payload, ensure_ascii=False)
+        self.headers = {"content-type": "application/json; charset=utf-8"}
+
+    def json(self):
+        return _json.loads(self.text)
+
+
+c_js = AvitoClient(min_delay=0.01, max_delay=0.02)
+c_js.warmup = lambda: None
+
+
+def _resolve_js(city):
+    c_js._city_location_id = 637640
+    return "moskva", "Москва"
+
+
+c_js.resolve_city = _resolve_js
+_js_urls = []
+
+
+def _fake_json_get(url, timeout=30, retries=3, referer=None):
+    _js_urls.append(url)
+    pg = 2 if "page=2" in url else 1
+    it = dict(_json_item)
+    it["id"] = 1000 + pg
+    it["urlPath"] = f"/moskva/noutbuki/{1000 + pg}"
+    return _JsonResp({"catalog": {"items": [it]}, "totalCount": 1500})
+
+
+c_js._get = _fake_json_get
+_js_events = []
+_js_res = c_js.search(
+    query="thinkpad", city="Москва", pages=2,
+    on_page=lambda items, page, last, total: _js_events.append(
+        (page, last, len(items), items[0].id, total)))
+check("json search: вернулось 2 объявления", len(_js_res), 2)
+check("json search: 2 страницы запрошены", len(_js_urls), 2)
+check_true("json search: URL JSON-эндпоинта",
+           all("/web/1/js/items" in u for u in _js_urls))
+check("json search: on_page вызван 2 раза", len(_js_events), 2)
+check("json search: первая страница сразу", _js_events[0][:4], (1, 2, 1, 1001))
+check("json search: вторая страница", _js_events[1][:4], (2, 2, 1, 1002))
+check("json search: total передан", _js_events[0][4], 1500)
+
 print()
 print(f"ИТОГО: {PASS} прошло, {FAIL} упало")
 if FAILED:

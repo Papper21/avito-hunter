@@ -20,8 +20,19 @@ from collections import deque
 import requests
 from bs4 import BeautifulSoup
 
+try:
+    from curl_cffi import requests as _curl_requests  # type: ignore
+except Exception:
+    _curl_requests = None
+
 from .cities import resolve_slug
 from .models import Listing
+
+LAPTOP_CATEGORY_ID = 98
+
+
+class _JsonUnavailable(Exception):
+    """JSON-эндпоинт недоступен — вернёмся к HTML-поиску."""
 
 HEADERS = {
     "User-Agent": (
@@ -148,11 +159,13 @@ class AvitoClient:
         self.min_delay = min_delay
         self.max_delay = max_delay
         self.proxy = None
-        self.session = requests.Session()
+        self.session = self._make_http_session()
         self.session.headers.update(HEADERS)
         if proxy:
             self.set_proxy(proxy)
         self._warmed = False
+        self._city_location_id: int | None = None
+        self._city_cache: dict[str, tuple[str, str, int | None]] = {}
         # вежливый лимитер: паузы между ЛЮБЫМИ запросами к Авито,
         # включая новые поиски подряд
         self.max_per_minute = 8
@@ -160,6 +173,26 @@ class AvitoClient:
         self._last_req = 0.0
         self._req_times: deque = deque()
         self._req_lock = threading.Lock()
+
+    @staticmethod
+    def _make_http_session():
+        """Сессия с TLS/HTTP2-отпечатком Chrome (curl_cffi), если доступна."""
+        if _curl_requests is not None:
+            try:
+                return _curl_requests.Session(impersonate="chrome")
+            except Exception:
+                pass
+        return requests.Session()
+
+    def _iter_session_cookies(self):
+        """Кук-джар в виде списка Cookie (поддерживает requests и curl_cffi)."""
+        try:
+            jar = getattr(self.session.cookies, "jar", None)
+            if jar is not None:
+                return list(jar)
+            return list(self.session.cookies)
+        except Exception:
+            return []
 
     # -------------------------------------------------------------- лимитер
 
@@ -193,7 +226,10 @@ class AvitoClient:
         proxy = (proxy or "").strip()
         if not proxy:
             self.proxy = None
-            self.session.proxies.clear()
+            try:
+                self.session.proxies.clear()
+            except Exception:
+                self.session.proxies = {}
             return
         if "://" not in proxy:
             proxy = "http://" + proxy
@@ -242,7 +278,7 @@ class AvitoClient:
                     resp = self.session.get(url, timeout=timeout,
                                             headers=headers)
                     self._note_request()
-            except requests.RequestException as exc:  # сетевые ошибки
+            except Exception as exc:  # сетевые ошибки (requests/curl_cffi)
                 last_exc = exc
                 time.sleep(1.5 * (attempt + 1))
                 continue
@@ -268,6 +304,13 @@ class AvitoClient:
         if resp.status_code in (429, 439, 403):
             return True
         if resp.status_code != 200:
+            return False
+        headers = getattr(resp, "headers", None) or {}
+        try:
+            ctype = (headers.get("content-type") or "").lower()
+        except Exception:
+            ctype = ""
+        if "json" in ctype:
             return False
         return AvitoClient.html_looks_blocked(resp.text)
 
@@ -345,7 +388,8 @@ class AvitoClient:
     def has_cookies(self) -> bool:
         """Есть ли в сессии куки Авито."""
         try:
-            return any("avito" in (c.domain or "") for c in self.session.cookies)
+            return any("avito" in (c.domain or "")
+                       for c in self._iter_session_cookies())
         except Exception:
             return False
 
@@ -353,7 +397,7 @@ class AvitoClient:
         """Сохранить обновлённые куки сессии в файл (Playwright-формат)."""
         out = []
         try:
-            for c in self.session.cookies:
+            for c in self._iter_session_cookies():
                 if "avito" in (c.domain or ""):
                     out.append({
                         "name": c.name, "value": c.value,
@@ -374,9 +418,22 @@ class AvitoClient:
     # ------------------------------------------------------------------ город
 
     def resolve_city(self, city: str) -> tuple[str, str]:
-        """(слаг, название) города. Сначала API Авито, затем таблица."""
+        """(слаг, название) города. Сначала API Авито, затем таблица.
+
+        Заодно сохраняет locationId Авито в self._city_location_id
+        (нужен для JSON-поиска /web/1/js/items).
+        """
+        key = (city or "").strip().lower()
+        cached = self._city_cache.get(key)
+        if cached is not None:
+            slug_c, pretty_c, id_c = cached
+            self._city_location_id = id_c
+            return slug_c, pretty_c
+
+        self._city_location_id = None
         slug = None
         pretty = city.strip()
+        loc_id = None
 
         try:
             url = BASE_URL + "/web/1/slocations?limit=10&q=" + \
@@ -388,8 +445,9 @@ class AvitoClient:
             if not self.is_blocked(resp) and resp.status_code == 200:
                 found = self._parse_slocations(resp.json(), city)
                 if found:
-                    slug = found["urlPath"]
-                    pretty = found["name"]
+                    slug = found.get("urlPath") or None
+                    pretty = found.get("name") or pretty
+                    loc_id = found.get("id")
         except Exception:
             pass  # API недоступен — используем таблицу городов
 
@@ -397,11 +455,17 @@ class AvitoClient:
             slug = resolve_slug(city)
         if not slug:
             raise AvitoError(f"Не удалось определить город «{city}»")
+        if loc_id is not None:
+            try:
+                self._city_location_id = int(loc_id)
+            except (TypeError, ValueError):
+                self._city_location_id = None
+        self._city_cache[key] = (slug, pretty, self._city_location_id)
         return slug, pretty
 
     @staticmethod
     def _parse_slocations(data, query: str):
-        """Достаём список локаций из ответа slocations (защита от смены формата)."""
+        """Достаём локацию из ответа slocations (старый и новый формат)."""
         locations = []
 
         def walk(obj):
@@ -415,20 +479,176 @@ class AvitoClient:
                     walk(v)
 
         walk(data)
-        query_low = query.strip().lower()[:5]
+        q = query.strip().lower()
+        best = None
+        best_key = None
         for loc in locations:
             if not isinstance(loc, dict):
                 continue
             core = loc.get("location", loc)
             if not isinstance(core, dict):
                 continue
-            name = str(core.get("name") or "").lower()
+            names = core.get("names") if isinstance(core.get("names"), dict) else {}
+            name = str(core.get("name") or names.get("1") or "").strip()
+            if not name:
+                continue
             slug = core.get("urlPath") or loc.get("urlPath") or ""
-            if query_low and query_low in name and slug:
-                return {"name": core.get("name"), "urlPath": slug}
-        return None
+            loc_id = core.get("id") or loc.get("id") or core.get("locationId")
+            nm = name.lower()
+            if nm == q:
+                score = 0
+            elif nm.startswith(q):
+                score = 1
+            elif q[:5] and q[:5] in nm:
+                score = 2
+            else:
+                continue
+            key = (score, len(nm))
+            if best_key is None or key < best_key:
+                best_key = key
+                best = {"name": name, "urlPath": slug, "id": loc_id}
+        return best
 
     # ----------------------------------------------------------------- поиск
+
+    @staticmethod
+    def _json_url(location_id: int, query: str, price_min, price_max,
+                  private_only: bool, page: int) -> str:
+        """URL JSON-эндпоинта выдачи Авито (/web/1/js/items)."""
+        pairs = [
+            ("locationId", int(location_id)),
+            ("categoryId", LAPTOP_CATEGORY_ID),
+            ("page", int(page)),
+        ]
+        if query and query.strip():
+            pairs.append(("query", query.strip()))
+        if price_min:
+            pairs.append(("priceMin", int(price_min)))
+        if price_max:
+            pairs.append(("priceMax", int(price_max)))
+        if private_only:
+            pairs.append(("user", 1))
+        qs = "&".join(
+            f"{k}={requests.utils.quote(str(v))}" for k, v in pairs)
+        return f"{BASE_URL}/web/1/js/items?{qs}"
+
+    @staticmethod
+    def _parse_json_search(data: dict):
+        """Разобрать JSON-ответ /web/1/js/items -> (listings, total)."""
+        catalog = data.get("catalog") or {}
+        raw_items = catalog.get("items") or []
+        listings = [AvitoClient._parse_item(it) for it in raw_items
+                    if isinstance(it, dict)]
+        total = data.get("totalCount")
+        if total is None:
+            total = data.get("totalElements")
+        return listings, total
+
+    def _search_json_pages(self, location_id: int, slug: str, query: str,
+                           price_min, price_max, pages: int,
+                           private_only: bool, progress, cancel, resume,
+                           on_page) -> list[Listing]:
+        """Поиск через JSON-эндпоинт с вызовом on_page после каждой страницы."""
+        listings: list[Listing] = []
+        seen: set[int] = set()
+        last_page = min(pages, 30)
+
+        def html_url(page: int) -> str:
+            p = {"p": page}
+            if query.strip():
+                p["q"] = query.strip()
+            if price_min:
+                p["pmin"] = int(price_min)
+            if price_max:
+                p["pmax"] = int(price_max)
+            if private_only:
+                p["s"] = 104
+            qs = "&".join(f"{k}={requests.utils.quote(str(v))}"
+                          for k, v in p.items())
+            return f"{BASE_URL}/{slug}/noutbuki?{qs}"
+
+        for page in range(1, last_page + 1):
+            if cancel and cancel.is_set():
+                break
+            if progress:
+                progress(f"Загрузка страницы {page}/{last_page}…",
+                         page - 1, last_page)
+            url = self._json_url(location_id, query, price_min, price_max,
+                                 private_only, page)
+            prev_url = html_url(page - 1) if page > 1 else BASE_URL + "/"
+            items = None
+            total = None
+            resp = None
+            try:
+                resp = self._get(url, referer=prev_url)
+            except AvitoCaptchaError:
+                if progress:
+                    progress("Авито просит капчу — открываю окно браузера, "
+                             "реши её…", page - 1, last_page)
+                html = self._fetch_browser(html_url(page), progress)
+                try:
+                    resp = self._get(url, referer=prev_url)
+                except AvitoCaptchaError:
+                    items, total = self.parse_search_html(html)
+            except AvitoBlockedError:
+                cooldown = random.uniform(45, 75) * self.pace_factor
+                if progress:
+                    progress(f"Авито притормозил (блокировка IP) — пауза "
+                             f"{int(cooldown)} сек (нажми «Продолжить "
+                             f"запросы», чтобы не ждать)…",
+                             page - 1, last_page)
+                end = time.time() + cooldown
+                while time.time() < end:
+                    if cancel and cancel.is_set():
+                        break
+                    if resume is not None and resume.is_set():
+                        break
+                    time.sleep(1)
+                if cancel and cancel.is_set():
+                    break
+                try:
+                    resp = self._get(url, referer=prev_url)
+                except AvitoCaptchaError:
+                    if progress:
+                        progress("Авито просит капчу — открываю окно "
+                                 "браузера, реши её…", page - 1, last_page)
+                    html = self._fetch_browser(html_url(page), progress)
+                    items, total = self.parse_search_html(html)
+            except AvitoError:
+                if page == 1 and not listings:
+                    raise _JsonUnavailable()
+                raise
+
+            if items is None:
+                try:
+                    data = resp.json()
+                    if (not isinstance(data, dict)
+                            or not isinstance(data.get("catalog"), dict)):
+                        raise ValueError("not a catalog response")
+                    items, total = self._parse_json_search(data)
+                except Exception:
+                    try:
+                        items, total = self.parse_search_html(resp.text)
+                    except Exception:
+                        if page == 1 and not listings:
+                            raise _JsonUnavailable()
+                        raise
+
+            page_new = []
+            for it in items:
+                if it.id not in seen:
+                    seen.add(it.id)
+                    listings.append(it)
+                    page_new.append(it)
+            if progress:
+                progress(f"Страница {page}/{last_page}: +{len(page_new)} "
+                         f"объявлений (всего {len(listings)})",
+                         page, last_page)
+            if on_page:
+                on_page(page_new, page, last_page, total)
+            if not items:
+                break
+        return listings
 
     def search(
         self,
@@ -442,9 +662,16 @@ class AvitoClient:
         progress=None,
         cancel=None,
         resume=None,
+        on_page=None,
     ) -> list[Listing]:
-        """Поиск ноутбуков. progress(строка, готово_страниц, всего_страниц)."""
+        """Поиск ноутбуков.
+
+        progress(строка, готово_страниц, всего_страниц).
+        on_page(new_listings, страница, всего_страниц, total) вызывается
+        после разбора каждой страницы — для постепенного вывода в интерфейс.
+        """
         slug, city_name = self.resolve_city(city)
+        location_id = getattr(self, "_city_location_id", None)
         params = {"p": 1}
         if query.strip():
             params["q"] = query.strip()
@@ -468,6 +695,15 @@ class AvitoClient:
 
         if not browser_mode:
             self.warmup()  # заходим на главную как живой посетитель
+
+        # JSON-эндпоинт (бесплатный и лёгкий); если недоступен — HTML-поиск
+        if location_id and not browser_mode:
+            try:
+                return self._search_json_pages(
+                    location_id, slug, query, price_min, price_max, pages,
+                    private_only, progress, cancel, resume, on_page)
+            except _JsonUnavailable:
+                pass
 
         for page in range(1, last_page + 1):
             if cancel and cancel.is_set():
@@ -533,16 +769,19 @@ class AvitoClient:
                         html = self._fetch_browser(target, progress)
 
             items, _total = self.parse_search_html(html)
-            new_count = 0
+            page_new = []
             for it in items:
                 if it.id not in seen:
                     seen.add(it.id)
                     listings.append(it)
-                    new_count += 1
+                    page_new.append(it)
+            new_count = len(page_new)
             if progress:
                 progress(f"Страница {page}/{last_page}: +{new_count} "
                          f"объявлений (всего {len(listings)})",
                          page, last_page)
+            if on_page:
+                on_page(page_new, page, last_page, _total)
 
             if not items:
                 break  # дальше страниц нет

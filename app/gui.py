@@ -567,7 +567,7 @@ class App(ctk.CTk):
                           variable=self.var_ram).pack(fill="x", padx=8)
 
         row(left, "Страниц поиска (по 50 объявлений)")
-        ctk.CTkOptionMenu(left, values=[str(i) for i in range(1, 11)],
+        ctk.CTkOptionMenu(left, values=[str(i) for i in range(1, 31)],
                           variable=self.var_pages).pack(fill="x", padx=8)
 
         ctk.CTkCheckBox(left, text="Только частные продавцы",
@@ -1113,7 +1113,7 @@ class App(ctk.CTk):
                         values=["Любая", "4", "8", "16", "32", "64"],
                         variable=self.var_ram).grid(
             row=1, column=0, sticky="ew", pady=(3, 0))
-        self._ui_option(mini_row, values=[str(i) for i in range(1, 11)],
+        self._ui_option(mini_row, values=[str(i) for i in range(1, 31)],
                         variable=self.var_pages).grid(
             row=1, column=1, sticky="ew", padx=(8, 0), pady=(3, 0))
 
@@ -1842,8 +1842,44 @@ class App(ctk.CTk):
 
     def _search_worker(self, params: dict):
         t0 = time.time()
+        processed: list[Listing] = []
+        seen_processed: set[int] = set()
+        parts_excluded = 0
+
+        def process_page(new_items, page, last_page, total_count):
+            nonlocal parts_excluded
+            fresh: list[Listing] = []
+            for l in new_items or []:
+                try:
+                    lid = int(l.id)
+                except (TypeError, ValueError):
+                    lid = 0
+                if lid and lid in seen_processed:
+                    continue
+                if lid:
+                    seen_processed.add(lid)
+                l.specs = extract_specs(l.title, l.description)
+                l.model_key = model_key(l.title, params.get("brand", ""),
+                                        params.get("series", ""))
+                l.model_name = extract_model_display(l.title, l.description)
+                l.specs["year"] = extract_year(l.title, l.description,
+                                               l.specs, l.model_name)
+                if is_part_listing(l.title, l.description):
+                    parts_excluded += 1
+                    continue
+                fresh.append(l)
+            processed.extend(fresh)
+            if processed:
+                stats = analyze_market(processed)
+            else:
+                stats = {"total": 0, "groups": 0, "global_median": 0,
+                         "avg_price": 0, "min_price": 0, "max_price": 0}
+            stats["parts_excluded"] = parts_excluded
+            self._q.put(("page", list(processed), stats, page, last_page,
+                         total_count, time.time() - t0))
+
         try:
-            listings = self.client.search(
+            raw_listings = self.client.search(
                 query=params["query"], city=params["city"],
                 price_min=params["price_min"], price_max=params["price_max"],
                 pages=params["pages"], private_only=params["private_only"],
@@ -1851,28 +1887,19 @@ class App(ctk.CTk):
                 progress=lambda msg, done, total: self._q.put(("progress", msg, done, total)),
                 cancel=self._cancel,
                 resume=self._resume,
+                on_page=process_page,
             )
             if self._cancel.is_set():
                 self._q.put(("stopped",))
                 return
+            if not seen_processed and raw_listings:
+                process_page(raw_listings, 1, 1, None)
+            listings = processed
             self._q.put(("status", "Анализирую рынок и считаю выгоду…"))
-            for l in listings:
-                l.specs = extract_specs(l.title, l.description)
-                l.model_key = model_key(l.title, params.get("brand", ""),
-                                        params.get("series", ""))
-                l.model_name = extract_model_display(l.title, l.description)
-                l.specs["year"] = extract_year(l.title, l.description,
-                                               l.specs, l.model_name)
-            # отсеиваем запчасти/аксессуары — они не ноутбуки и не должны
-            # искажать медианную цену модели
-            listings, parts = filter_laptop_listings(listings)
-            parts_excluded = len(parts)
-            # прогреваем кэш мощностей процессоров (technical.city)
-            self._q.put(("status", "Загружаю данные о процессорах…"))
             try:
                 prefetch_for_listings(listings)
             except Exception:
-                pass  # сайт недоступен — останется старый алгоритм
+                pass
             stats = analyze_market(listings)
             stats["parts_excluded"] = parts_excluded
             # сохраняем обновлённые сессией куки (Авито их периодически меняет)
@@ -1903,6 +1930,25 @@ class App(ctk.CTk):
                         self._set_resume_enabled(False)
                 elif kind == "status":
                     self.lbl_status.configure(text=msg[1])
+                elif kind == "page":
+                    _, partial, stats, page, last_page, total_count, elapsed = msg
+                    self.listings = partial
+                    self.stats = stats
+                    self._refresh_tables()
+                    self._update_stats_label()
+                    try:
+                        self.progress.stop()
+                        if last_page:
+                            self.progress.set(min(1.0, page / last_page))
+                    except Exception:
+                        pass
+                    parts_n = int(stats.get("parts_excluded") or 0)
+                    parts_txt = (f" · отсеяно запчастей: {parts_n}"
+                                 if parts_n else "")
+                    self.lbl_status.configure(
+                        text=f"Страница {page}/{last_page} загружена — "
+                             f"объявлений: {len(partial)}{parts_txt} "
+                             f"({elapsed:.0f} сек)…")
                 elif kind == "done":
                     _, listings, stats, elapsed = msg
                     self._set_resume_enabled(False)

@@ -31,7 +31,7 @@
   скрипт спросит и установит её через `sudo pacman -S tk` (только с твоего
   согласия; если tk уже был — ничего не ставится).
 - **В папку программы**: виртуальное окружение `.venv` с библиотеками
-  `requests`, `customtkinter`, `Pillow`, `beautifulsoup4` — в систему они
+  `requests`, `curl_cffi`, `customtkinter`, `Pillow`, `beautifulsoup4` — в систему они
   не устанавливаются.
 
 ### Удаление
