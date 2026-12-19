@@ -968,10 +968,17 @@ class App(ctk.CTk):
             action_row, "⏹  Стоп", command=self.stop_search,
             variant="danger", height=32, size=11, state="disabled")
         self.btn_stop.grid(row=0, column=0, sticky="ew", padx=(0, 3))
-        self._ui_btn(action_row, "📄  Экспорт CSV",
-                     command=self.export_csv, variant="secondary",
-                     height=32, size=11).grid(
-            row=0, column=1, sticky="ew", padx=(3, 0))
+        self.btn_export = self._ui_btn(
+            action_row, "📄  Экспорт CSV",
+            command=self.export_csv, variant="secondary",
+            height=32, size=11)
+        self.btn_export.grid(row=0, column=1, columnspan=1, sticky="ew",
+                             padx=(3, 0))
+        running = bool(self._searching or self._enriching)
+        if running:
+            self.btn_search.configure(state="disabled")
+            self.btn_stop.configure(state="normal")
+        self._set_stop_visible(running)
 
         self.btn_login = self._ui_btn(
             left, "👤  Войти в Авито (обновить сессию)",
@@ -1459,6 +1466,7 @@ class App(ctk.CTk):
         self.tree_all = self.tree_top = None
         self.tree_fav = None
         self.cmp_tree = None
+        self.btn_export = None
         self._build_ui()
         if tab_name:
             try:
@@ -1872,10 +1880,30 @@ class App(ctk.CTk):
             self._set_resume_enabled(False)
             self.start_search()
 
+    def _set_stop_visible(self, visible: bool):
+        """Показать/скрыть кнопку «Стоп» (в современном виде)."""
+        btn = getattr(self, "btn_stop", None)
+        exp = getattr(self, "btn_export", None)
+        if btn is None or exp is None:
+            return
+        try:
+            if not btn.winfo_exists() or not exp.winfo_exists():
+                return
+            if visible:
+                btn.grid(row=0, column=0, sticky="ew", padx=(0, 3))
+                exp.grid(row=0, column=1, columnspan=1, sticky="ew",
+                         padx=(3, 0))
+            else:
+                btn.grid_remove()
+                exp.grid(row=0, column=0, columnspan=2, sticky="ew", padx=0)
+        except Exception:
+            pass
+
     def _set_searching(self, on: bool):
         self._searching = on
         self.btn_search.configure(state="disabled" if on else "normal")
         self.btn_stop.configure(state="normal" if on else "disabled")
+        self._set_stop_visible(on)
         if on:
             self.progress.set(0)
             self.progress.start()   # полоска пульсирует
@@ -2871,6 +2899,7 @@ class App(ctk.CTk):
         self._enrich_cancel = threading.Event()
         self._enriching = True
         self.btn_stop.configure(state="normal")
+        self._set_stop_visible(True)
         threading.Thread(target=self._enrich_worker,
                          args=(targets, self._enrich_cancel, need_year),
                          daemon=True).start()
