@@ -23,7 +23,7 @@ from tkinter import Menu, filedialog, font as tkfont, messagebox, ttk
 
 import customtkinter as ctk
 import requests
-from PIL import Image, ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageTk
 
 from . import __version__
 from . import browsers as browser_registry
@@ -824,7 +824,15 @@ class _AoiTree(tk.Canvas):
         try:
             img = src.resize((tw, th), Image.LANCZOS)
             alpha = img.getchannel("A").point(
-                lambda v: int(v * 0.68))
+                lambda v: int(v * 0.78))
+            # мягко растворяем края картинки в белом фоне таблицы
+            pad = max(8, min(tw, th) // 12)
+            mask = Image.new("L", (tw, th), 0)
+            ImageDraw.Draw(mask).rounded_rectangle(
+                (pad, pad, tw - pad, th - pad),
+                radius=max(8, pad // 2), fill=255)
+            mask = mask.filter(ImageFilter.GaussianBlur(pad * 0.7))
+            alpha = ImageChops.multiply(alpha, mask)
             img.putalpha(alpha)
             bg = Image.new("RGBA", (tw, th), (255, 255, 255, 255))
             bg.alpha_composite(img)
