@@ -55,7 +55,7 @@ PYEOF
 # код программы и базы (только общие файлы, без личных данных!)
 cp "$ROOT/main.py" "$ROOT/requirements.txt" "$APP/"
 cp "$ROOT"/app/*.py "$APP/app/"
-cp "$ROOT"/assets/icon.png "$APP/assets/"
+cp "$ROOT"/assets/* "$APP/assets/"
 cp "$ROOT"/tests/*.py "$APP/tests/"
 cp "$ROOT/cpu_scores.json" "$ROOT/gpu_scores.json" "$APP/"
 cp "$ROOT/AvitoHunter.bat" "$ROOT/AvitoHunter-debug.bat" "$ROOT/README-WINDOWS.txt" "$APP/"
