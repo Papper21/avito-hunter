@@ -27,7 +27,7 @@ echo "== 2. Windows-колёса библиотек"
 mkdir -p wheels
 python3 -m pip download --only-binary=:all: --platform win_amd64 \
   --python-version 3.12 --implementation cp --abi cp312 -d wheels \
-  requests customtkinter Pillow beautifulsoup4 playwright
+  requests curl_cffi customtkinter Pillow beautifulsoup4 playwright
 
 echo "== 3. Сборка AvitoHunter-Windows"
 APP="$BUILD/AvitoHunter-Windows"
