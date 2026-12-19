@@ -174,6 +174,16 @@ class AvitoClient:
         self._last_req = 0.0
         self._req_times: deque = deque()
         self._req_lock = threading.Lock()
+        # карточки объявлений грузятся чаще и параллельно (но с отдельным
+        # мягким лимитером), чтобы «Уточнить характеристики» не ждал минутами
+        self.item_min_delay = 0.45
+        self.item_max_delay = 0.85
+        self.item_max_per_minute = 45
+        self._item_last_req = 0.0
+        self._item_req_times: deque = deque()
+        self._item_lock = threading.Lock()
+        self._tls = threading.local()
+        self._session_version = 0
 
     @staticmethod
     def _make_http_session():
@@ -225,6 +235,7 @@ class AvitoClient:
     def set_proxy(self, proxy: str | None):
         """Задать прокси: 'host:port', 'http://...', 'socks5://...'."""
         proxy = (proxy or "").strip()
+        self._session_version += 1
         if not proxy:
             self.proxy = None
             try:
@@ -263,6 +274,8 @@ class AvitoClient:
                 count += 1
             except Exception:
                 continue
+        if count:
+            self._session_version += 1
         return count
 
     # ------------------------------------------------------------------ HTTP
@@ -298,6 +311,83 @@ class AvitoClient:
             self._note_success()
             return resp
         raise AvitoError(f"Не удалось получить ответ от Авито: {last_exc}")
+
+    def _detail_session(self):
+        """Сессия для фоновой загрузки карточек (своя у каждого потока)."""
+        if threading.current_thread() is threading.main_thread():
+            return self.session
+        tls = self._tls
+        sess = getattr(tls, "session", None)
+        if sess is None or getattr(tls, "version", None) != self._session_version:
+            sess = self._make_http_session()
+            sess.headers.update(HEADERS)
+            for c in self._iter_session_cookies():
+                try:
+                    sess.cookies.set(c.name, c.value,
+                                     domain=c.domain or "",
+                                     path=c.path or "/")
+                except Exception:
+                    continue
+            if self.proxy:
+                try:
+                    sess.proxies = {"http": self.proxy,
+                                    "https": self.proxy}
+                except Exception:
+                    pass
+            tls.session = sess
+            tls.version = self._session_version
+        return sess
+
+    def _item_polite_wait(self):
+        """Отдельный лимитер для карточек: быстрее поиска, но с паузами."""
+        with self._item_lock:
+            now = time.time()
+            base = (random.uniform(self.item_min_delay, self.item_max_delay)
+                    * self.pace_factor)
+            wait = self._item_last_req + base - now
+            while (self._item_req_times
+                   and now - self._item_req_times[0] > 60):
+                self._item_req_times.popleft()
+            if len(self._item_req_times) >= self.item_max_per_minute:
+                wait = max(wait, self._item_req_times[0] + 60 - now
+                           + random.uniform(0.3, 1.0))
+            if wait > 0:
+                time.sleep(wait)
+            self._item_last_req = time.time()
+            self._item_req_times.append(self._item_last_req)
+
+    def _get_item(self, url: str, timeout: int = 30, retries: int = 2,
+                  referer: str | None = None):
+        """GET карточки объявления: параллельно и с отдельным лимитером."""
+        last_exc = None
+        headers = {"Referer": referer} if referer else None
+        for attempt in range(retries):
+            try:
+                self._item_polite_wait()
+                sess = self._detail_session()
+                resp = sess.get(url, timeout=timeout, headers=headers)
+            except Exception as exc:  # сетевые ошибки
+                last_exc = exc
+                time.sleep(0.4 * (attempt + 1))
+                continue
+            if self.is_blocked(resp):
+                self._note_block()
+                if self.classify_block(resp.text,
+                                       resp.status_code) == "captcha":
+                    raise AvitoCaptchaError(self._captcha_message())
+                raise AvitoIpBlockError(self._ip_block_message())
+            if resp.status_code >= 500:
+                last_exc = AvitoError(
+                    f"Ошибка сервера Авито: {resp.status_code}")
+                time.sleep(0.8 * (attempt + 1))
+                continue
+            if resp.status_code == 404:
+                raise AvitoError(
+                    "Страница не найдена. Проверьте название города.")
+            self._note_success()
+            return resp
+        raise AvitoError(
+            f"Не удалось получить ответ от Авито: {last_exc}")
 
     @staticmethod
     def is_blocked(resp: requests.Response) -> bool:
@@ -1271,8 +1361,8 @@ class AvitoClient:
     def fetch_item_details(self, url: str) -> dict | None:
         """Скачать страницу объявления (полное описание + параметры)."""
         try:
-            resp = self._get(url, timeout=30, retries=2,
-                             referer=BASE_URL + "/")
+            resp = self._get_item(url, timeout=30, retries=2,
+                                  referer=BASE_URL + "/")
         except AvitoError:
             return None
         if self.html_looks_blocked(resp.text):

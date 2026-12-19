@@ -899,6 +899,37 @@ check("лимитер: старт factor", c1.pace_factor, 1.0)
 c1._note_block()
 check_true("после блока factor растёт", c1.pace_factor > 1.0)
 
+print("== AVITO: быстрая загрузка карточек ==")
+class _ItemResp:
+    status_code = 200
+    headers = {"content-type": "text/html; charset=utf-8"}
+    text = ('<div data-marker="item-view/item-description">'
+            '<p>Ноутбук, экран 16&quot;, всё работает.</p></div>'
+            '<div data-marker="item-view/item-params"><ul>'
+            '<li><span>Диагональ экрана</span><span>: </span>16"</li>'
+            '</ul></div>')
+
+c_item = AvitoClient(min_delay=0.01, max_delay=0.02)
+c_item.item_min_delay = 0.001
+c_item.item_max_delay = 0.002
+c_item.item_max_per_minute = 100
+c_item.session.get = lambda url, timeout=30, headers=None: _ItemResp()
+_det_item = c_item.fetch_item_details("https://www.avito.ru/x")
+check("быстрая карточка: описание", _det_item["description"],
+      "Ноутбук, экран 16\", всё работает.")
+check("быстрая карточка: диагональ из параметров",
+      _det_item["params"].get("Диагональ экрана"), '16"')
+check_true("у карточек свой лимитер", len(c_item._item_req_times) >= 1)
+
+class _ItemBlockResp:
+    status_code = 403
+    headers = {"content-type": "text/html"}
+    text = ""
+
+c_item.session.get = lambda url, timeout=30, headers=None: _ItemBlockResp()
+check("карточка при блокировке -> None",
+      c_item.fetch_item_details("https://www.avito.ru/x"), None)
+
 # ================================================================ MODEL DISPLAY
 
 print("== MODEL DISPLAY ==")

@@ -17,6 +17,7 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
 from io import BytesIO
 from tkinter import Menu, filedialog, font as tkfont, messagebox, ttk
@@ -89,6 +90,9 @@ TREE_COLUMNS = ("benefit", "price", "model", "year", "title", "diag", "ram",
                 "cpu", "gpu", "storage", "seller", "date")
 
 # варианты «насколько дешевле рынка» для вкладки «Топ выгодных»
+ENRICH_BATCH = 30       # сколько карточек уточняем за один запуск
+ENRICH_WORKERS = 3      # параллельных загрузок карточек
+
 BENEFIT_CHOICES = ["любую выгоду", "от 3%", "от 5%", "от 10%",
                    "от 15%", "от 20%", "от 30%"]
 BENEFIT_MAP = {label: 0.0 if "любую" in label else int(label.split("%")[0].split()[-1])
@@ -972,6 +976,7 @@ class App(ctk.CTk):
         self._cancel = threading.Event()
         self._enrich_cancel = threading.Event()
         self._enriching = False
+        self._enrich_seq = 0
         self._resume = threading.Event()
         self._last_search_params = None
         self._photo_cache: dict[int, list] = {}   # id -> [PIL.Image]
@@ -2713,6 +2718,8 @@ class App(ctk.CTk):
                                 text="Это объявление — запчасть/деталь, "
                                      "убрано из списка.")
                         else:
+                            l._details_loaded = True
+                            l._details_data = details
                             apply_item_details(l, details)
                             new_model = extract_model_display(
                                 l.title, l.description)
@@ -2755,20 +2762,32 @@ class App(ctk.CTk):
                         if self._current and self._current.id == l.id:
                             self._show_detail(l.id)
                 elif kind == "enrich_done":
-                    _, ok, total = msg
-                    self._enriching = False
-                    if not self._searching:
-                        self._set_searching(False)
-                        self._recalc_market()
-                        self.progress.stop()
-                        self.progress.set(1)
-                        self.after(1400, lambda: self.progress.set(0))
-                        text = (f"Готово: характеристики уточнены у {ok} "
-                                f"из {total} объявлений.")
-                        if getattr(self, "_parts_dropped_late", 0):
-                            text += (f" Убрано запчастей: "
-                                     f"{self._parts_dropped_late}.")
-                        self.lbl_status.configure(text=text)
+                    _, ok, total, *rest = msg
+                    seq = rest[0] if rest else None
+                    if seq is not None and seq != self._enrich_seq:
+                        pass  # завершился старый (отменённый) запуск
+                    else:
+                        self._enriching = False
+                        if not self._searching:
+                            self._set_searching(False)
+                            self._recalc_market()
+                            self.progress.stop()
+                            self.progress.set(1)
+                            self.after(1400, lambda: self.progress.set(0))
+                            text = (f"Готово: характеристики уточнены у {ok} "
+                                    f"из {total} объявлений.")
+                            if getattr(self, "_parts_dropped_late", 0):
+                                text += (f" Убрано запчастей: "
+                                         f"{self._parts_dropped_late}.")
+                            need_y = self._year_filter_active()
+                            remaining = sum(
+                                1 for x in self.listings
+                                if not getattr(x, "_details_loaded", False)
+                                and self._needs_details(x, need_y))
+                            if remaining:
+                                text += (f" Осталось ещё {remaining} — "
+                                         f"нажми «Уточнить характеристики».")
+                            self.lbl_status.configure(text=text)
                 elif kind == "login_status":
                     self.lbl_status.configure(text=msg[1])
                 elif kind == "login_ask_ready":
@@ -3531,104 +3550,178 @@ class App(ctk.CTk):
                          daemon=True).start()
 
     def _details_worker(self, l):
+        cached = getattr(l, "_details_data", None)
+        if cached is not None:
+            self._q.put(("details", l.id, cached))
+            return
         details = self.client.fetch_item_details(l.url)
+        if details is not None:
+            l._details_loaded = True
+            l._details_data = details
         self._q.put(("details", l.id, details))
 
+    @staticmethod
+    def _needs_details(l, need_year: bool = False) -> bool:
+        s = l.specs or {}
+        return (not s.get("cpu") or not s.get("gpu")
+                or not s.get("diagonal")
+                or (need_year and not s.get("year")))
+
     def start_enrich_details(self):
-        """Уточнить характеристики у объявлений, где их не хватает (до 15)."""
+        """Уточнить характеристики у объявлений, где их не хватает."""
         if self._searching:
             return
         if not self.listings:
             messagebox.showinfo("Характеристики", "Сначала выполните поиск.")
             return
         need_year = self._year_filter_active()
-        targets = [l for l in self._filtered()
-                   if not (l.specs or {}).get("cpu")
-                   or not (l.specs or {}).get("gpu")
-                   or not (l.specs or {}).get("diagonal")
-                   or (need_year and not (l.specs or {}).get("year"))][:15]
-        if not targets:
-            messagebox.showinfo(
-                "Характеристики",
-                "У всех объявлений в текущем списке нужные характеристики "
-                "уже известны.")
+        candidates = [l for l in self.listings
+                      if not getattr(l, "_details_loaded", False)
+                      and self._needs_details(l, need_year)]
+        if not candidates:
+            if any(self._needs_details(l, need_year) for l in self.listings):
+                messagebox.showinfo(
+                    "Характеристики",
+                    "Полные карточки уже загружены — недостающих "
+                    "характеристик в них не нашлось.")
+            else:
+                messagebox.showinfo(
+                    "Характеристики",
+                    "У всех объявлений нужные характеристики уже известны.")
             return
-        self._enrich_cancel.set()
+        # сначала те, что видны в таблице, потом остальные
+        visible = {id(l) for l in self._filtered()}
+        candidates.sort(key=lambda l: (0 if id(l) in visible else 1, l.price))
+        targets = candidates[:ENRICH_BATCH]
+        self._enrich_cancel.set()   # отменяем старое фоновое уточнение
+        self._enrich_cancel = threading.Event()
+        self._enrich_seq += 1
+        seq = self._enrich_seq
         self._cancel.clear()
-        self._set_searching(True)
-        threading.Thread(target=self._enrich_worker,
-                         args=(targets, self._cancel, need_year),
-                         daemon=True).start()
+        self._enriching = True
+        self.btn_search.configure(state="disabled")
+        self.btn_stop.configure(state="normal")
+        self._set_stop_visible(True)
+        self.progress.set(0)
+        self.progress.start()
+        self.lbl_status.configure(
+            text=f"📐 Уточняю характеристики: 0/{len(targets)}…")
+        threading.Thread(
+            target=self._enrich_worker,
+            args=(targets, self._enrich_cancel, need_year, seq),
+            daemon=True).start()
 
     def _start_auto_enrich(self):
         """Автоматически уточнить характеристики для объявлений, где их нет."""
         need_year = self._year_filter_active()
         targets = [l for l in self.listings
-                   if not (l.specs or {}).get("cpu")
-                   or not (l.specs or {}).get("gpu")
-                   or not (l.specs or {}).get("diagonal")
-                   or (need_year and not (l.specs or {}).get("year"))]
+                   if not getattr(l, "_details_loaded", False)
+                   and self._needs_details(l, need_year)]
         targets.sort(key=lambda l: (-(l.deviation or 0), l.price))
+        targets = targets[:ENRICH_BATCH]
         if not targets:
             return
         self._enrich_cancel = threading.Event()
+        self._enrich_seq += 1
+        seq = self._enrich_seq
         self._enriching = True
         self.btn_stop.configure(state="normal")
         self._set_stop_visible(True)
-        threading.Thread(target=self._enrich_worker,
-                         args=(targets, self._enrich_cancel, need_year),
-                         daemon=True).start()
+        threading.Thread(
+            target=self._enrich_worker,
+            args=(targets, self._enrich_cancel, need_year, seq),
+            daemon=True).start()
 
-    def _enrich_worker(self, targets, cancel_event=None, need_year=False):
+    def _enrich_worker(self, targets, cancel_event=None, need_year=False,
+                       seq=None):
         cancel = cancel_event or self._cancel
+        total = len(targets)
         ok = 0
         fails = 0
-        for i, l in enumerate(targets, 1):
+        processed = 0
+
+        def fetch_one(l):
             if cancel.is_set():
-                break
-            self._q.put(("enrich_progress",
-                         f"📐 Уточняю характеристики {i}/{len(targets)}: "
-                         f"{clean_display_title(l.title)[:40]}…",
-                         i - 1, len(targets)))
-            details = self.client.fetch_item_details(l.url)
-            if details is None:
-                fails += 1
-                if fails >= 2:
-                    break  # Авито притормозил — прекращаем фоновое уточнение
-                continue
-            fails = 0
-            full_desc = details.get("description") or ""
-            if is_part_listing(l.title, full_desc or l.description):
-                self._q.put(("found_part", l.id))
-                continue
-            apply_item_details(l, details)
-            new_model = extract_model_display(l.title, l.description)
-            if new_model and new_model != "—":
-                l.model_name = new_model
+                return l, None
+            cached = getattr(l, "_details_data", None)
+            if cached is not None:
+                return l, cached
+            try:
+                return l, self.client.fetch_item_details(l.url)
+            except Exception:
+                return l, None
+
+        if not targets:
+            self._q.put(("enrich_done", 0, 0, seq))
+            return
+        workers = min(ENRICH_WORKERS, max(1, total))
+        executor = None
+        try:
+            executor = ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="avito-detail")
+            futures = [executor.submit(fetch_one, l) for l in targets]
+            pending = set(futures)
+            for fut in as_completed(futures):
+                if cancel.is_set() or (seq is not None
+                                       and seq != self._enrich_seq):
+                    for f in pending:
+                        f.cancel()
+                    break
+                pending.discard(fut)
                 try:
-                    l.model_key = model_key(f"{l.title} {new_model}")
+                    l, details = fut.result()
                 except Exception:
-                    pass
-            if need_year and not (l.specs or {}).get("year"):
+                    continue
+                processed += 1
                 self._q.put(("enrich_progress",
-                             f"🔎 Ищу год выпуска: "
-                             f"{clean_display_title(l.title)[:35]}…",
-                             i - 1, len(targets)))
-                try:
-                    y = lookup_web_year(
-                        l.model_name, l.title, l.description,
-                        (l.specs or {}).get("cpu") or "")
-                except Exception:
-                    y = None
-                if y:
-                    l.specs["year"] = y
-            if ((l.specs or {}).get("diagonal")
-                    or (l.specs or {}).get("gpu")
-                    or (l.specs or {}).get("cpu")
-                    or (need_year and (l.specs or {}).get("year"))):
-                ok += 1
-            self._q.put(("enrich_item_done", l.id))
-        self._q.put(("enrich_done", ok, len(targets)))
+                             f"📐 Уточняю характеристики {processed}/{total}: "
+                             f"{clean_display_title(l.title)[:40]}…",
+                             processed, total))
+                if details is None:
+                    fails += 1
+                    if fails >= 2:
+                        for f in pending:
+                            f.cancel()
+                        break  # Авито притормозил — прекращаем уточнение
+                    continue
+                fails = 0
+                l._details_loaded = True
+                l._details_data = details
+                full_desc = details.get("description") or ""
+                if is_part_listing(l.title, full_desc or l.description):
+                    self._q.put(("found_part", l.id))
+                    continue
+                apply_item_details(l, details)
+                new_model = extract_model_display(l.title, l.description)
+                if new_model and new_model != "—":
+                    l.model_name = new_model
+                    try:
+                        l.model_key = model_key(f"{l.title} {new_model}")
+                    except Exception:
+                        pass
+                if need_year and not (l.specs or {}).get("year"):
+                    self._q.put(("enrich_progress",
+                                 f"🔎 Ищу год выпуска: "
+                                 f"{clean_display_title(l.title)[:35]}…",
+                                 processed, total))
+                    try:
+                        y = lookup_web_year(
+                            l.model_name, l.title, l.description,
+                            (l.specs or {}).get("cpu") or "")
+                    except Exception:
+                        y = None
+                    if y:
+                        l.specs["year"] = y
+                if ((l.specs or {}).get("diagonal")
+                        or (l.specs or {}).get("gpu")
+                        or (l.specs or {}).get("cpu")
+                        or (need_year and (l.specs or {}).get("year"))):
+                    ok += 1
+                self._q.put(("enrich_item_done", l.id))
+        finally:
+            if executor is not None:
+                executor.shutdown(wait=False, cancel_futures=True)
+        self._q.put(("enrich_done", ok, total, seq))
 
     # ------------------------------------------------------------- вход в Авито
 
