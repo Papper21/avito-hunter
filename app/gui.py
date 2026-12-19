@@ -619,6 +619,10 @@ class App(ctk.CTk):
                       height=30, fg_color="#5a2d2d", hover_color="#6e3a3a",
                       command=self.reset_data).pack(fill="x", padx=10, pady=(8, 4))
 
+        ctk.CTkButton(left, text="♻ Сбросить фильтры", height=30,
+                      fg_color="#3a3f4b", command=self.reset_filters).pack(
+            fill="x", padx=10, pady=(0, 4))
+
         ctk.CTkButton(left, text="❓ Как пользоваться", height=30,
                       fg_color="#3a3f4b", command=self.show_help).pack(
             fill="x", padx=10, pady=(0, 4))
@@ -1144,6 +1148,10 @@ class App(ctk.CTk):
         bottom_row.pack(fill="x", padx=8, pady=(8, 4))
         bottom_row.grid_columnconfigure(0, weight=1)
         bottom_row.grid_columnconfigure(1, weight=1)
+        self._ui_btn(left, "♻  Сбросить фильтры",
+                     command=self.reset_filters, variant="secondary",
+                     height=32, size=11).pack(fill="x", padx=8,
+                                              pady=(10, 0))
         self._ui_btn(bottom_row, "🧹  Сбросить данные",
                      command=self.reset_data, variant="danger_soft",
                      height=32, size=11).grid(
@@ -1714,6 +1722,35 @@ class App(ctk.CTk):
     def _filtered(self) -> list[Listing]:
         return [l for l in self.listings if self._filters_pass(l)]
 
+    def reset_filters(self):
+        """Сбросить все фильтры поиска (кроме города/прокси/браузера)."""
+        self.var_brand.set("Любой")
+        self._on_brand_change("Любой")
+        self.var_series.set("Любая")
+        self.var_model.set("")
+        self.var_pmin.set("")
+        self.var_pmax.set("")
+        self.var_dmin.set("")
+        self.var_dmax.set("")
+        self.var_diag_preset.set(DIAG_PRESET_TOP)
+        self.var_ymin.set("любой")
+        self.var_ymax.set("любой")
+        self.var_ram.set("Любая")
+        self.var_pages.set("3")
+        self.var_private.set(False)
+        self.var_photos.set(False)
+        self._update_model_choices()
+        self._save_config()
+        self._refresh_tables()
+        self._update_stats_label()
+        if self.listings:
+            self.lbl_status.configure(
+                text=f"Фильтры сброшены — показано "
+                     f"{len(self._filtered())} из {len(self.listings)} "
+                     f"загруженных объявлений.")
+        else:
+            self.lbl_status.configure(text="Фильтры сброшены — можно искать.")
+
     def _rejection_breakdown(self) -> list:
         """Сколько объявлений проходит каждый включённый фильтр (для подсказок)."""
         items = self.listings
@@ -1945,9 +1982,11 @@ class App(ctk.CTk):
                     parts_n = int(stats.get("parts_excluded") or 0)
                     parts_txt = (f" · отсеяно запчастей: {parts_n}"
                                  if parts_n else "")
+                    shown_n = len(self._filtered())
                     self.lbl_status.configure(
                         text=f"Страница {page}/{last_page} загружена — "
-                             f"объявлений: {len(partial)}{parts_txt} "
+                             f"загружено: {len(partial)}, под фильтры "
+                             f"подходит: {shown_n}{parts_txt} "
                              f"({elapsed:.0f} сек)…")
                 elif kind == "done":
                     _, listings, stats, elapsed = msg
@@ -2166,10 +2205,18 @@ class App(ctk.CTk):
                 tree.insert("", "end", iid=str(l.id),
                             values=self._row_values(l),
                             tags=(self._benefit_tag(l.deviation),))
-        self._count_labels["Все объявления"].configure(
-            text=f"Все объявления — {len(all_items)} шт.")
-        self._count_labels["🏆 Топ выгодных"].configure(
-            text=f"Топ выгодных — {len(top_items)} шт.")
+        loaded = len(self.listings)
+        cut = max(0, loaded - len(all_items))
+        all_text = f"Все объявления — {len(all_items)} шт."
+        if cut:
+            all_text += (f"  (загружено {loaded}, фильтры отсеяли {cut})")
+        elif loaded:
+            all_text += f"  (загружено {loaded})"
+        self._count_labels["Все объявления"].configure(text=all_text)
+        top_text = f"Топ выгодных — {len(top_items)} шт."
+        if len(top_items) < len(all_items):
+            top_text += f"  (из {len(all_items)} подходящих)"
+        self._count_labels["🏆 Топ выгодных"].configure(text=top_text)
 
     @staticmethod
     def _diag_cell(specs: dict) -> str:
