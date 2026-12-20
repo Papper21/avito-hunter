@@ -2072,8 +2072,8 @@ class App(ctk.CTk):
         tree.tag_configure("bad", background=p["bad_bg"],
                            foreground=p["bad_fg"])
         tree.bind("<<TreeviewSelect>>", on_select or self._on_select)
-        tree.bind("<Double-1>", lambda e: self._open_current())
-        tree.bind("<Return>", lambda e: self._open_current())
+        tree.bind("<Double-1>", lambda *_args: self._open_current())
+        tree.bind("<Return>", lambda *_args: self._open_current())
         tree.bind("<Button-3>", self._on_tree_right_click)
         return tree
 
