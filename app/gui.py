@@ -344,7 +344,7 @@ class _PopupSelect(ctk.CTkButton):
         if y + h > sh:
             y = max(0, self.winfo_rooty() - h - 3)
         top.geometry(f"{w}x{h}+{x}+{y}")
-        top.bind("<Escape>", lambda _e: self.close_popup())
+        top.bind("<Escape>", lambda *_args: self.close_popup())
         top.bind("<Button-1>", self._click_outside)
         top.focus_force()
         top.grab_set()
@@ -477,12 +477,12 @@ class _AoiTree(tk.Canvas):
             "cell": tkfont.Font(family="Segoe UI", size=10),
             "head": tkfont.Font(family="Segoe UI", size=10, weight="bold"),
         }
-        self.bind("<Configure>", lambda _e: self._schedule_redraw(),
+        self.bind("<Configure>", lambda *_args: self._schedule_redraw(),
                   add="+")
         self.bind("<Button-1>", self._on_click, add="+")
         self.bind("<MouseWheel>", self._on_wheel, add="+")
-        self.bind("<Button-4>", lambda _e: self._scroll_rows(-3), add="+")
-        self.bind("<Button-5>", lambda _e: self._scroll_rows(3), add="+")
+        self.bind("<Button-4>", lambda *_args: self._scroll_rows(-3), add="+")
+        self.bind("<Button-5>", lambda *_args: self._scroll_rows(3), add="+")
 
     # ---- API, совместимый с используемыми методами ttk.Treeview ----
     def set_xscrollcommand(self, func):
@@ -1075,7 +1075,7 @@ class App(ctk.CTk):
                                         variable=self.var_city)
         self.city_box.pack(fill="x", padx=8)
         self.city_box.bind("<KeyRelease>", self._on_city_type)
-        self.city_box.bind("<Return>", lambda _e: self.start_search())
+        self.city_box.bind("<Return>", lambda *_args: self.start_search())
         ctk.CTkLabel(left, text="Начни печатать — список отфильтруется. "
                                 "Можно вписать любой город.",
                      anchor="w", font=ctk.CTkFont(size=11),
@@ -1123,7 +1123,7 @@ class App(ctk.CTk):
                                        width=100, placeholder_text="до, напр. 14.1")
         self.dmax_entry.pack(side="left", padx=4)
         for ent in (self.dmin_entry, self.dmax_entry):
-            ent.bind("<KeyRelease>", lambda _e: self._reset_diag_preset_label())
+            ent.bind("<KeyRelease>", lambda *_args: self._reset_diag_preset_label())
         self.diag_menu = ctk.CTkOptionMenu(
             left, values=DIAG_PRESET_LABELS, variable=self.var_diag_preset,
             command=self._on_diag_preset, height=28,
@@ -1569,23 +1569,27 @@ class App(ctk.CTk):
 
         def attach_scroll(box, tree):
             tree.grid(row=0, column=0, sticky="nsew")
+            if isinstance(tree, _AoiTree):
+                # для Aoi — лёгкие ttk-полосы прокрутки (без вложенных
+                # update_idletasks у CTkScrollbar при перерисовке Canvas)
+                xsb = ttk.Scrollbar(
+                    box, orient="horizontal", command=tree.xview,
+                    style="Aoi.Horizontal.TScrollbar")
+                xsb.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+                tree.set_xscrollcommand(xsb.set)
+                ysb = ttk.Scrollbar(
+                    box, orient="vertical", command=tree.yview,
+                    style="Aoi.Vertical.TScrollbar")
+                ysb.grid(row=0, column=1, sticky="ns", padx=(4, 0))
+                tree.set_yscrollcommand(ysb.set)
+                return tree
             xsb = ctk.CTkScrollbar(
                 box, orientation="horizontal", command=tree.xview,
                 height=12, corner_radius=6, fg_color=p["surface"],
                 button_color=p["scrollbar"],
                 button_hover_color=p["scrollbar_hover"])
             xsb.grid(row=1, column=0, sticky="ew", pady=(2, 0))
-            if isinstance(tree, _AoiTree):
-                tree.set_xscrollcommand(xsb.set)
-                ysb = ctk.CTkScrollbar(
-                    box, orientation="vertical", command=tree.yview,
-                    width=12, corner_radius=6, fg_color=p["surface"],
-                    button_color=p["scrollbar"],
-                    button_hover_color=p["scrollbar_hover"])
-                ysb.grid(row=0, column=1, sticky="ns", padx=(4, 0))
-                tree.set_yscrollcommand(ysb.set)
-            else:
-                tree.configure(xscrollcommand=xsb.set)
+            tree.configure(xscrollcommand=xsb.set)
             return tree
 
         # ============ панель фильтров (аккордеон) ============
@@ -1686,7 +1690,7 @@ class App(ctk.CTk):
                                        variable=self.var_city)
         self.city_box.pack(fill="x", padx=10)
         self.city_box.bind("<KeyRelease>", self._on_city_type)
-        self.city_box.bind("<Return>", lambda _e: self.start_search())
+        self.city_box.bind("<Return>", lambda *_args: self.start_search())
         ctk.CTkLabel(body1, text="Начни печатать — список отфильтруется. "
                                  "Можно вписать любой город.",
                      anchor="w", font=ctk.CTkFont(size=10),
@@ -1742,7 +1746,7 @@ class App(ctk.CTk):
         self.dmax_entry.pack(side="left", fill="x", expand=True, padx=(4, 0))
         for ent in (self.dmin_entry, self.dmax_entry):
             ent.bind("<KeyRelease>",
-                     lambda _e: self._reset_diag_preset_label())
+                     lambda *_args: self._reset_diag_preset_label())
         self.diag_menu = self._ui_option(
             body2, values=DIAG_PRESET_LABELS,
             variable=self.var_diag_preset,
@@ -2028,6 +2032,18 @@ class App(ctk.CTk):
         style.map("Treeview.Heading",
                   background=[("active", p.get("tree_head_hover",
                                                p["tree_head_bg"]))])
+        for orient in ("Horizontal", "Vertical"):
+            style.configure(
+                f"Aoi.{orient}.TScrollbar",
+                troughcolor=p["surface"], background=p["scrollbar"],
+                bordercolor=p["surface"], darkcolor=p["scrollbar"],
+                lightcolor=p["scrollbar"], arrowcolor=p["text"],
+                borderwidth=0, relief="flat", arrowsize=11)
+            style.map(
+                f"Aoi.{orient}.TScrollbar",
+                background=[("active", p["scrollbar_hover"]),
+                            ("pressed", p["scrollbar_hover"])],
+                arrowcolor=[("active", p["accent"])])
 
         headers = {
             "benefit": ("Выгода", 80), "price": ("Цена ₽", 90),
@@ -2225,7 +2241,7 @@ class App(ctk.CTk):
         if y + h > screen_h:
             y = max(0, self.model_entry.winfo_rooty() - h - 3)
         top.geometry(f"{w}x{h}+{x}+{y}")
-        top.bind("<Escape>", lambda _e: self._close_model_picker())
+        top.bind("<Escape>", lambda *_args: self._close_model_picker())
         top.bind("<Button-1>", self._picker_click_outside)
         top.focus_force()
         top.grab_set()
