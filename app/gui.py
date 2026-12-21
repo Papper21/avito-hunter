@@ -316,6 +316,7 @@ class _PopupSelect(ctk.CTkButton):
     def _open_popup(self):
         p = self._palette_getter()
         top = ctk.CTkToplevel(self)
+        top.withdraw()   # строим скрытой, покажем уже на месте
         top.overrideredirect(True)
         try:
             top.attributes("-topmost", True)
@@ -357,6 +358,7 @@ class _PopupSelect(ctk.CTkButton):
         root = self.winfo_toplevel()
         self._root_bind_id = root.bind(
             "<Button-1>", self._main_click, add="+")
+        top.deiconify()
         top.focus_force()
 
     def _main_click(self, event):
@@ -2238,17 +2240,21 @@ class App(ctk.CTk):
         has_any = values[0] == "Любой"
         models = values[1:] if has_any else list(values)
         rows = (len(models) + cols - 1) // cols + (1 if has_any else 0)
+        # фиксируем желаемый размер до отрисовки: у скрытого
+        # CTkScrollableFrame winfo_reqheight() завышен на высоту всего списка
+        box_w = cols * (btn_w + 8) + 8
+        box_h = min(rows * (btn_h + 6) + 8, 340)
         p = self.palette
         top = ctk.CTkToplevel(self)
+        top.withdraw()   # строим скрытой, покажем уже на месте
         top.overrideredirect(True)
         top.configure(fg_color=p["picker_bg"])
         inner = ctk.CTkScrollableFrame(
             top, fg_color=p["picker_bg"],
-            width=cols * (btn_w + 8) + 8,
-            height=min(rows * (btn_h + 6) + 8, 340),
+            width=box_w, height=box_h,
             scrollbar_button_color=p["scrollbar"],
             scrollbar_button_hover_color=p["scrollbar_hover"])
-        inner.pack(padx=2, pady=2)
+        inner.pack(padx=2, pady=2, fill="both", expand=True)
         row_offset = 0
         if has_any:
             self._ui_btn(
@@ -2268,8 +2274,8 @@ class App(ctk.CTk):
             inner.grid_columnconfigure(c, weight=1)
 
         top.update_idletasks()
-        w = inner.winfo_reqwidth() + 6
-        h = inner.winfo_reqheight() + 6
+        w = box_w + 8
+        h = box_h + 8
         x = self.model_entry.winfo_rootx()
         y = self.model_entry.winfo_rooty() + self.model_entry.winfo_height() + 3
         screen_w = self.winfo_screenwidth()
@@ -2284,6 +2290,7 @@ class App(ctk.CTk):
         root = self.winfo_toplevel()
         self._model_picker_bind_id = root.bind(
             "<Button-1>", self._picker_main_click, add="+")
+        top.deiconify()
         top.focus_force()
 
     def _picker_main_click(self, event):
