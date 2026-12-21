@@ -294,6 +294,7 @@ class _PopupSelect(ctk.CTkButton):
         self._font_size = font_size
         self._popup = None
         self._root_bind_id = None
+        self._root_esc_bind_id = None
         self._var_trace = self._variable.trace_add("write", self._sync_text)
         super().__init__(master, text=self._text_value(),
                          command=self._toggle, **kwargs)
@@ -315,14 +316,10 @@ class _PopupSelect(ctk.CTkButton):
 
     def _open_popup(self):
         p = self._palette_getter()
-        top = ctk.CTkToplevel(self)
-        top.withdraw()   # строим скрытой, покажем уже на месте
-        top.overrideredirect(True)
-        try:
-            top.attributes("-topmost", True)
-        except Exception:
-            pass
-        top.configure(fg_color=p["border"])
+        root = self.winfo_toplevel()
+        # это слой внутри главного окна, а не отдельное окно ОС:
+        # при переключении в другое приложение уходит вместе с программой
+        top = ctk.CTkFrame(root, fg_color=p["border"], corner_radius=12)
         inner = ctk.CTkFrame(top, fg_color=p["picker_bg"], corner_radius=12)
         inner.pack(padx=1, pady=1)
         cols = self._cols
@@ -345,33 +342,38 @@ class _PopupSelect(ctk.CTkButton):
         top.update_idletasks()
         w = inner.winfo_reqwidth() + 8
         h = inner.winfo_reqheight() + 8
-        x = self.winfo_rootx()
-        y = self.winfo_rooty() + self.winfo_height() + 3
-        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
-        if x + w > sw:
-            x = max(0, sw - w)
-        if y + h > sh:
-            y = max(0, self.winfo_rooty() - h - 3)
-        top.geometry(f"{w}x{h}+{x}+{y}")
-        top.bind("<Escape>", lambda *_args: self.close_popup())
+        rx0, ry0 = root.winfo_rootx(), root.winfo_rooty()
+        rw, rh = max(root.winfo_width(), w), max(root.winfo_height(), h)
+        x = self.winfo_rootx() - rx0
+        y = self.winfo_rooty() - ry0 + self.winfo_height() + 3
+        if x + w > rw - 4:
+            x = max(4, rw - w - 4)
+        if y + h > rh - 4:
+            y_above = self.winfo_rooty() - ry0 - h - 3
+            y = y_above if y_above >= 4 else max(4, rh - h - 4)
+        top.place(x=x, y=y)
+        top.lift()
         self._popup = top
-        root = self.winfo_toplevel()
         self._root_bind_id = root.bind(
             "<Button-1>", self._main_click, add="+")
-        top.deiconify()
-        top.focus_force()
+        self._root_esc_bind_id = root.bind(
+            "<Escape>", lambda *_args: self.close_popup(), add="+")
 
     def _main_click(self, event):
         """Клик по основному окну: закрыть попап, если клик не по кнопке."""
-        if self._popup is None:
+        top = self._popup
+        if top is None:
             return
         try:
             path = str(event.widget)
         except Exception:
             path = ""
         my = str(self)
+        tp = str(top)
         if path == my or path.startswith(my + "."):
             return  # повторный клик по самой кнопке закроет её command
+        if path == tp or path.startswith(tp + "."):
+            return  # клик внутри списка — пусть сработает кнопка варианта
         self.close_popup()
 
     def _pick(self, value):
@@ -390,13 +392,21 @@ class _PopupSelect(ctk.CTkButton):
     def close_popup(self):
         top = self._popup
         self._popup = None
-        if getattr(self, "_root_bind_id", None):
-            try:
-                self.winfo_toplevel().unbind("<Button-1>",
-                                             self._root_bind_id)
-            except Exception:
-                pass
-            self._root_bind_id = None
+        root = None
+        try:
+            root = self.winfo_toplevel()
+        except Exception:
+            pass
+        if root is not None:
+            for attr, seq in (("_root_bind_id", "<Button-1>"),
+                              ("_root_esc_bind_id", "<Escape>")):
+                bid = getattr(self, attr, None)
+                if bid:
+                    try:
+                        root.unbind(seq, bid)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
         if top is not None:
             try:
                 top.destroy()
@@ -1075,6 +1085,7 @@ class App(ctk.CTk):
         self._model_picker = None
         self._model_picker_values = []
         self._model_picker_bind_id = None
+        self._model_picker_esc_bind_id = None
         self._popup_selects: list = []
         self._login_dialog = None
         self._count_labels = {}
@@ -2245,16 +2256,16 @@ class App(ctk.CTk):
         box_w = cols * (btn_w + 8) + 8
         box_h = min(rows * (btn_h + 6) + 8, 340)
         p = self.palette
-        top = ctk.CTkToplevel(self)
-        top.withdraw()   # строим скрытой, покажем уже на месте
-        top.overrideredirect(True)
-        top.configure(fg_color=p["picker_bg"])
+        root = self.winfo_toplevel()
+        # встроенный слой внутри главного окна: при переключении в другое
+        # приложение не остаётся отдельным окном поверх него
+        top = ctk.CTkFrame(root, fg_color=p["border"], corner_radius=14)
         inner = ctk.CTkScrollableFrame(
-            top, fg_color=p["picker_bg"],
+            top, fg_color=p["picker_bg"], corner_radius=12,
             width=box_w, height=box_h,
             scrollbar_button_color=p["scrollbar"],
             scrollbar_button_hover_color=p["scrollbar_hover"])
-        inner.pack(padx=2, pady=2, fill="both", expand=True)
+        inner.pack(padx=1, pady=1, fill="both", expand=True)
         row_offset = 0
         if has_any:
             self._ui_btn(
@@ -2276,34 +2287,39 @@ class App(ctk.CTk):
         top.update_idletasks()
         w = box_w + 8
         h = box_h + 8
-        x = self.model_entry.winfo_rootx()
-        y = self.model_entry.winfo_rooty() + self.model_entry.winfo_height() + 3
-        screen_w = self.winfo_screenwidth()
-        screen_h = self.winfo_screenheight()
-        if x + w > screen_w:
-            x = max(0, screen_w - w)
-        if y + h > screen_h:
-            y = max(0, self.model_entry.winfo_rooty() - h - 3)
-        top.geometry(f"{w}x{h}+{x}+{y}")
-        top.bind("<Escape>", lambda *_args: self._close_model_picker())
+        rx0, ry0 = root.winfo_rootx(), root.winfo_rooty()
+        rw, rh = max(root.winfo_width(), w), max(root.winfo_height(), h)
+        x = self.model_entry.winfo_rootx() - rx0
+        y = (self.model_entry.winfo_rooty() - ry0
+             + self.model_entry.winfo_height() + 3)
+        if x + w > rw - 6:
+            x = max(6, rw - w - 6)
+        if y + h > rh - 6:
+            y_above = self.model_entry.winfo_rooty() - ry0 - h - 3
+            y = y_above if y_above >= 6 else max(6, rh - h - 6)
+        top.place(x=x, y=y)
+        top.lift()
         self._model_picker = top
-        root = self.winfo_toplevel()
         self._model_picker_bind_id = root.bind(
             "<Button-1>", self._picker_main_click, add="+")
-        top.deiconify()
-        top.focus_force()
+        self._model_picker_esc_bind_id = root.bind(
+            "<Escape>", lambda *_args: self._close_model_picker(), add="+")
 
     def _picker_main_click(self, event):
         """Клик по основному окну: закрыть пикер, если клик не по стрелке."""
-        if self._model_picker is None:
+        top = self._model_picker
+        if top is None:
             return
         try:
             path = str(event.widget)
         except Exception:
             path = ""
         btn = str(self.model_btn)
+        tp = str(top)
         if path == btn or path.startswith(btn + "."):
             return  # повторный клик по стрелке закроет сам пикер
+        if path == tp or path.startswith(tp + "."):
+            return  # клик внутри панели — пусть сработает кнопка модели
         self._close_model_picker()
 
     def _picker_click_outside(self, event):
@@ -2322,13 +2338,21 @@ class App(ctk.CTk):
     def _close_model_picker(self):
         top = self._model_picker
         self._model_picker = None
-        if getattr(self, "_model_picker_bind_id", None):
-            try:
-                self.winfo_toplevel().unbind(
-                    "<Button-1>", self._model_picker_bind_id)
-            except Exception:
-                pass
-            self._model_picker_bind_id = None
+        root = None
+        try:
+            root = self.winfo_toplevel()
+        except Exception:
+            pass
+        if root is not None:
+            for attr, seq in (("_model_picker_bind_id", "<Button-1>"),
+                              ("_model_picker_esc_bind_id", "<Escape>")):
+                bid = getattr(self, attr, None)
+                if bid:
+                    try:
+                        root.unbind(seq, bid)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
         if top is not None:
             try:
                 top.destroy()
