@@ -422,6 +422,160 @@ class _PopupSelect(ctk.CTkButton):
         super().destroy()
 
 
+class _CityPicker(ctk.CTkFrame):
+    """Поле города с кнопкой-стрелкой и широкой сеткой городов (как у везде)."""
+
+    def __init__(self, master, variable, palette_getter, values, **kwargs):
+        p = palette_getter()
+        super().__init__(master, fg_color="transparent", **kwargs)
+        self._variable = variable
+        self._palette_getter = palette_getter
+        self._all_values = list(values)
+        self._values = list(values)
+        self._popup = None
+        self._root_bind_id = None
+        self._root_esc_bind_id = None
+        self.entry = ctk.CTkEntry(
+            self, textvariable=variable, height=34, corner_radius=12,
+            border_width=1, fg_color=p["input_bg"],
+            border_color=p["input_border"], text_color=p["text"],
+            placeholder_text="Начни вводить город",
+            placeholder_text_color=p["subtle"],
+            font=ctk.CTkFont(size=13))
+        self.entry.pack(side="left", fill="x", expand=True)
+        self.btn = ctk.CTkButton(
+            self, text="▾", width=38, height=34, corner_radius=12,
+            fg_color=p["surface2"], hover_color=p["card_hover"],
+            text_color=p["text"], font=ctk.CTkFont(size=13),
+            command=self._toggle)
+        self.btn.pack(side="left", padx=(6, 0))
+
+    def bind_input(self, sequence, func):
+        self.entry.bind(sequence, func)
+
+    def _toggle(self):
+        if self._popup is not None:
+            self.close_popup()
+        else:
+            self._open_popup()
+
+    def set_filter(self, text: str):
+        """Отфильтровать список городов по введённому тексту."""
+        q = (text or "").strip().lower()
+        if not q:
+            matches = list(self._all_values)
+        else:
+            matches = [c for c in self._all_values if q in c.lower()]
+            if not matches:
+                raw = (text or "").strip()
+                matches = [raw] if raw else []
+        self._values = matches
+        if self._popup is not None:
+            self.close_popup()
+            self._open_popup()
+
+    def _open_popup(self):
+        values = self._values
+        if not values:
+            return
+        p = self._palette_getter()
+        root = self.winfo_toplevel()
+        cols = 3
+        btn_w, btn_h = 200, 28
+        rows = (len(values) + cols - 1) // cols
+        box_w = cols * (btn_w + 8) + 8
+        box_h = min(rows * (btn_h + 6) + 8, 340)
+        top = ctk.CTkFrame(root, fg_color=p["border"], corner_radius=14)
+        inner = ctk.CTkScrollableFrame(
+            top, fg_color=p["picker_bg"], corner_radius=12,
+            width=box_w, height=box_h,
+            scrollbar_button_color=p["scrollbar"],
+            scrollbar_button_hover_color=p["scrollbar_hover"])
+        inner.pack(padx=1, pady=1, fill="both", expand=True)
+        current = self._variable.get()
+        for i, val in enumerate(values):
+            r, c = divmod(i, cols)
+            selected = val == current
+            btn = ctk.CTkButton(
+                inner, text=val, width=btn_w, height=btn_h, corner_radius=8,
+                fg_color=p["accent"] if selected else p["surface2"],
+                hover_color=p["accent_hover"] if selected else p["card_hover"],
+                text_color=p["accent_text"] if selected else p["text"],
+                font=ctk.CTkFont(size=11,
+                                 weight="bold" if selected else "normal"),
+                command=lambda v=val: self._pick(v))
+            btn.grid(row=r, column=c, padx=3, pady=2, sticky="ew")
+        for c in range(cols):
+            inner.grid_columnconfigure(c, weight=1)
+        top.update_idletasks()
+        w = box_w + 8
+        h = box_h + 8
+        rx0, ry0 = root.winfo_rootx(), root.winfo_rooty()
+        rw, rh = max(root.winfo_width(), w), max(root.winfo_height(), h)
+        x = self.winfo_rootx() - rx0
+        y = self.winfo_rooty() - ry0 + self.winfo_height() + 3
+        if x + w > rw - 4:
+            x = max(4, rw - w - 4)
+        if y + h > rh - 4:
+            y_above = self.winfo_rooty() - ry0 - h - 3
+            y = y_above if y_above >= 4 else max(4, rh - h - 4)
+        top.place(x=x, y=y)
+        top.lift()
+        self._popup = top
+        self._root_bind_id = root.bind(
+            "<Button-1>", self._main_click, add="+")
+        self._root_esc_bind_id = root.bind(
+            "<Escape>", lambda *_args: self.close_popup(), add="+")
+        try:
+            self.entry.focus_set()
+        except Exception:
+            pass
+
+    def _main_click(self, event):
+        top = self._popup
+        if top is None:
+            return
+        try:
+            path = str(event.widget)
+        except Exception:
+            path = ""
+        my = str(self)
+        tp = str(top)
+        if path == my or path.startswith(my + "."):
+            return  # поле ввода или стрелка — работают сами
+        if path == tp or path.startswith(tp + "."):
+            return  # клик по варианту города
+        self.close_popup()
+
+    def _pick(self, value):
+        self._variable.set(value)
+        self.close_popup()
+
+    def close_popup(self):
+        top = self._popup
+        self._popup = None
+        root = None
+        try:
+            root = self.winfo_toplevel()
+        except Exception:
+            pass
+        if root is not None:
+            for attr, seq in (("_root_bind_id", "<Button-1>"),
+                              ("_root_esc_bind_id", "<Escape>")):
+                bid = getattr(self, attr, None)
+                if bid:
+                    try:
+                        root.unbind(seq, bid)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
+        if top is not None:
+            try:
+                top.destroy()
+            except Exception:
+                pass
+
+
 class _NavTabs:
     """Простые вкладки без верхней панели: переключаются кнопками навигации."""
 
@@ -1728,11 +1882,12 @@ class App(ctk.CTk):
 
         body1 = acc_section("Основное")
         field(body1, "Город")
-        self.city_box = self._ui_combo(body1, values=ALL_CITIES,
-                                       variable=self.var_city)
+        self.city_box = _CityPicker(
+            body1, values=ALL_CITIES, variable=self.var_city,
+            palette_getter=lambda: self.palette)
         self.city_box.pack(fill="x", padx=10)
-        self.city_box.bind("<KeyRelease>", self._on_city_type)
-        self.city_box.bind("<Return>", lambda *_args: self.start_search())
+        self.city_box.bind_input("<KeyRelease>", self._on_city_type)
+        self.city_box.bind_input("<Return>", lambda *_args: self.start_search())
         ctk.CTkLabel(body1, text="Начни печатать — список отфильтруется. "
                                  "Можно вписать любой город.",
                      anchor="w", font=ctk.CTkFont(size=10),
@@ -2367,9 +2522,15 @@ class App(ctk.CTk):
                 sel.close_popup()
             except Exception:
                 pass
+        city = getattr(self, "city_box", None)
+        if isinstance(city, _CityPicker):
+            try:
+                city.close_popup()
+            except Exception:
+                pass
+            city = None
         for widget in (getattr(self, "brand_menu", None),
-                       getattr(self, "series_box", None),
-                       getattr(self, "city_box", None)):
+                       getattr(self, "series_box", None), city):
             try:
                 if widget is not None and widget._dropdown_menu.is_open():
                     widget._dropdown_menu.close()
@@ -2383,6 +2544,9 @@ class App(ctk.CTk):
 
     def _on_city_type(self, _event=None):
         """Фильтрация списка городов по мере ввода."""
+        if isinstance(getattr(self, "city_box", None), _CityPicker):
+            self.city_box.set_filter(self.var_city.get() or "")
+            return
         text = (self.var_city.get() or "").strip().lower()
         if not text:
             matches = ALL_CITIES[:60]
