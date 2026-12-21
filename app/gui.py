@@ -282,11 +282,18 @@ class _PopupSelect(ctk.CTkButton):
     один клик открывает сетку, выбор — кликом, закрытие — клик мимо/Esc.
     """
 
-    def __init__(self, master, values, variable, palette_getter, **kwargs):
+    def __init__(self, master, values, variable, palette_getter,
+                 cols=4, item_width=64, item_height=28, font_size=11,
+                 **kwargs):
         self._values = list(values)
         self._variable = variable
         self._palette_getter = palette_getter
+        self._cols = cols
+        self._item_width = item_width
+        self._item_height = item_height
+        self._font_size = font_size
         self._popup = None
+        self._root_bind_id = None
         self._var_trace = self._variable.trace_add("write", self._sync_text)
         super().__init__(master, text=self._text_value(),
                          command=self._toggle, **kwargs)
@@ -317,17 +324,18 @@ class _PopupSelect(ctk.CTkButton):
         top.configure(fg_color=p["border"])
         inner = ctk.CTkFrame(top, fg_color=p["picker_bg"], corner_radius=12)
         inner.pack(padx=1, pady=1)
-        cols = 4
+        cols = self._cols
         current = self._variable.get()
         for i, val in enumerate(self._values):
             r, c = divmod(i, cols)
             selected = val == current
             btn = ctk.CTkButton(
-                inner, text=val, width=64, height=28, corner_radius=8,
+                inner, text=val, width=self._item_width,
+                height=self._item_height, corner_radius=8,
                 fg_color=p["accent"] if selected else p["surface2"],
                 hover_color=p["accent_hover"] if selected else p["card_hover"],
                 text_color=p["accent_text"] if selected else p["text"],
-                font=ctk.CTkFont(size=11,
+                font=ctk.CTkFont(size=self._font_size,
                                  weight="bold" if selected else "normal"),
                 command=lambda v=val: self._pick(v))
             btn.grid(row=r, column=c, padx=3, pady=3, sticky="ew")
@@ -345,10 +353,24 @@ class _PopupSelect(ctk.CTkButton):
             y = max(0, self.winfo_rooty() - h - 3)
         top.geometry(f"{w}x{h}+{x}+{y}")
         top.bind("<Escape>", lambda *_args: self.close_popup())
-        top.bind("<Button-1>", self._click_outside)
-        top.focus_force()
-        top.grab_set()
         self._popup = top
+        root = self.winfo_toplevel()
+        self._root_bind_id = root.bind(
+            "<Button-1>", self._main_click, add="+")
+        top.focus_force()
+
+    def _main_click(self, event):
+        """Клик по основному окну: закрыть попап, если клик не по кнопке."""
+        if self._popup is None:
+            return
+        try:
+            path = str(event.widget)
+        except Exception:
+            path = ""
+        my = str(self)
+        if path == my or path.startswith(my + "."):
+            return  # повторный клик по самой кнопке закроет её command
+        self.close_popup()
 
     def _pick(self, value):
         self._variable.set(value)
@@ -366,9 +388,15 @@ class _PopupSelect(ctk.CTkButton):
     def close_popup(self):
         top = self._popup
         self._popup = None
+        if getattr(self, "_root_bind_id", None):
+            try:
+                self.winfo_toplevel().unbind("<Button-1>",
+                                             self._root_bind_id)
+            except Exception:
+                pass
+            self._root_bind_id = None
         if top is not None:
             try:
-                top.grab_release()
                 top.destroy()
             except Exception:
                 pass
@@ -1044,6 +1072,7 @@ class App(ctk.CTk):
         self.var_theme = ctk.StringVar(value=THEME_LABELS[self.theme_key])
         self._model_picker = None
         self._model_picker_values = []
+        self._model_picker_bind_id = None
         self._popup_selects: list = []
         self._login_dialog = None
         self._count_labels = {}
@@ -1783,9 +1812,17 @@ class App(ctk.CTk):
                         values=["Любая", "4", "8", "16", "32", "64"],
                         variable=self.var_ram).grid(
             row=1, column=0, sticky="ew", pady=(3, 0))
-        self._ui_option(mini_row, values=[str(i) for i in range(1, 31)],
-                        variable=self.var_pages).grid(
-            row=1, column=1, sticky="ew", padx=(8, 0), pady=(3, 0))
+        self.pages_box = _PopupSelect(
+            mini_row, values=[str(i) for i in range(1, 31)],
+            variable=self.var_pages,
+            palette_getter=lambda: self.palette,
+            cols=6, item_width=62, item_height=30, font_size=12,
+            width=90, height=34, corner_radius=10,
+            fg_color=p["surface2"], hover_color=p["card_hover"],
+            text_color=p["text"], font=ctk.CTkFont(size=12))
+        self.pages_box.grid(row=1, column=1, sticky="ew",
+                            padx=(8, 0), pady=(3, 0))
+        self._popup_selects.append(self.pages_box)
 
         body3 = acc_section("Дополнительно")
         self._ui_check(body3, "Только частные продавцы",
@@ -2243,10 +2280,24 @@ class App(ctk.CTk):
             y = max(0, self.model_entry.winfo_rooty() - h - 3)
         top.geometry(f"{w}x{h}+{x}+{y}")
         top.bind("<Escape>", lambda *_args: self._close_model_picker())
-        top.bind("<Button-1>", self._picker_click_outside)
-        top.focus_force()
-        top.grab_set()
         self._model_picker = top
+        root = self.winfo_toplevel()
+        self._model_picker_bind_id = root.bind(
+            "<Button-1>", self._picker_main_click, add="+")
+        top.focus_force()
+
+    def _picker_main_click(self, event):
+        """Клик по основному окну: закрыть пикер, если клик не по стрелке."""
+        if self._model_picker is None:
+            return
+        try:
+            path = str(event.widget)
+        except Exception:
+            path = ""
+        btn = str(self.model_btn)
+        if path == btn or path.startswith(btn + "."):
+            return  # повторный клик по стрелке закроет сам пикер
+        self._close_model_picker()
 
     def _picker_click_outside(self, event):
         top = self._model_picker
@@ -2264,9 +2315,15 @@ class App(ctk.CTk):
     def _close_model_picker(self):
         top = self._model_picker
         self._model_picker = None
+        if getattr(self, "_model_picker_bind_id", None):
+            try:
+                self.winfo_toplevel().unbind(
+                    "<Button-1>", self._model_picker_bind_id)
+            except Exception:
+                pass
+            self._model_picker_bind_id = None
         if top is not None:
             try:
-                top.grab_release()
                 top.destroy()
             except Exception:
                 pass
