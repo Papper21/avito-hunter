@@ -9,6 +9,8 @@
 можно решить руками в открывшемся окне браузера.
 """
 
+import base64
+import hashlib
 import html as _html
 import json
 import os
@@ -47,7 +49,8 @@ HEADERS = {
     "Pragma": "no-cache",
     "Upgrade-Insecure-Requests": "1",
     "Referer": "https://www.avito.ru/",
-    "Sec-Ch-Ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+    "Sec-Ch-Ua": '"Google Chrome";v="131", "Chromium";v="131", '
+                 '"Not_A Brand";v="24"',
     "Sec-Ch-Ua-Mobile": "?0",
     "Sec-Ch-Ua-Platform": '"Windows"',
     "Sec-Fetch-Site": "same-origin",
@@ -56,7 +59,26 @@ HEADERS = {
     "Sec-Fetch-Dest": "document",
 }
 
+# общие заголовки без Accept/Sec-Fetch-* (они зависят от типа запроса:
+# навигация по HTML или XHR к JSON-эндпоинту)
+_BASE_HEADERS = {
+    key: HEADERS[key] for key in (
+        "User-Agent", "Accept-Language", "Cache-Control", "Pragma",
+        "Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform",
+    )
+}
+
 BASE_URL = "https://www.avito.ru"
+APP_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BROWSER_PROFILE_DIR = os.path.join(APP_DIR, "browser_profile")
+
+# TLS/HTTP2-отпечаток должен совпадать с версией браузера в заголовках
+BROWSER_IMPERSONATE = "chrome131"
+
+_POW_GET_URL = BASE_URL + "/web/3/firewallPow/get"
+_POW_VERIFY_URL = BASE_URL + "/web/3/firewallPow/verify"
+_POW_MAX_NONCE = 5_000_000
+_POW_MAX_COMPLEXITY = 8
 
 # признак блокировки
 _BLOCK_MARKERS = ("доступ ограничен", "проблема с ip", "captcha", "антиробот",
@@ -113,6 +135,76 @@ def browser_mode_no_browser_message() -> str:
     )
 
 
+def _pow_challenge_from_response(resp) -> str | None:
+    """Достать pow_challenge из JSON-ответа 439."""
+    try:
+        data = resp.json()
+    except Exception:
+        return None
+    if isinstance(data, dict):
+        challenge = data.get("pow_challenge")
+        if isinstance(challenge, str) and challenge:
+            return challenge
+    return None
+
+
+def _decode_pow_jwt(jwt: str) -> tuple[str, int]:
+    """Вернуть (id, compl) из payload JWT challenge_jwt."""
+    parts = (jwt or "").split(".")
+    if len(parts) < 2:
+        raise ValueError("invalid JWT")
+    payload = parts[1] + "=" * (-len(parts[1]) % 4)
+    raw = base64.urlsafe_b64decode(payload)
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("invalid JWT payload")
+    cid = data.get("id")
+    compl = data.get("compl")
+    if not isinstance(cid, str) or not cid:
+        raise ValueError("invalid JWT id")
+    if not isinstance(compl, int) or isinstance(compl, bool):
+        raise ValueError("invalid JWT complexity")
+    if compl < 0 or compl > _POW_MAX_COMPLEXITY:
+        raise ValueError("unsupported JWT complexity")
+    return cid, compl
+
+
+def _find_pow_nonce(challenge_id: str, complexity: int,
+                    max_nonce: int = _POW_MAX_NONCE) -> int:
+    """Найти nonce, чтобы SHA-256(id:nonce) начинался с compl нулей."""
+    prefix = "0" * complexity
+    for nonce in range(max_nonce + 1):
+        digest = hashlib.sha256(
+            f"{challenge_id}:{nonce}".encode("utf-8")).hexdigest()
+        if digest.startswith(prefix):
+            return nonce
+    raise ValueError("nonce search exhausted")
+
+
+def _pow_verified(data) -> bool:
+    """Проверить success.result.verified в ответе /firewallPow/verify."""
+    if not isinstance(data, dict):
+        return False
+    success = data.get("success")
+    if not isinstance(success, dict):
+        return False
+    result = success.get("result")
+    if not isinstance(result, dict):
+        return False
+    return result.get("verified") is True
+
+
+def _has_firewall_captcha(html: str) -> bool:
+    """На странице есть форма проверки Авито (капча/галочка/WebGL)."""
+    text = (html or "")[:30000].lower()
+    return any(marker in text for marker in (
+        "js-firewall-form", "firewall-form", 'id="h-captcha"',
+        "id='h-captcha'", 'id="geetest_captcha"', "id='geetest_captcha'",
+        "firewallcaptcha/get", "gt4.js", "h-captcha-response",
+        "js-form-captcha",
+    ))
+
+
 def launch_playwright_chromium(p, launch_opts: dict, fallbacks=None):
     """Запустить браузер для браузерного режима.
 
@@ -152,16 +244,50 @@ def launch_playwright_chromium(p, launch_opts: dict, fallbacks=None):
     raise AvitoError(browser_mode_no_browser_message())
 
 
+def launch_playwright_chromium_persistent(p, user_data_dir, launch_opts: dict,
+                                          context_opts=None, fallbacks=None):
+    """Запустить браузер с постоянным профилем (куки и проверки живут между
+    запусками). Возвращает (context, название_браузера)."""
+    opts = dict(launch_opts)
+    if context_opts:
+        opts.update(context_opts)
+    try:
+        return (p.chromium.launch_persistent_context(user_data_dir, **opts),
+                "Playwright Chromium")
+    except Exception:
+        pass
+    if fallbacks is None:
+        try:
+            from .browsers import chromium_browsers
+            fallbacks = chromium_browsers()
+        except Exception:
+            fallbacks = []
+    for title, exe in fallbacks:
+        try:
+            o = dict(opts)
+            o["executable_path"] = exe
+            return p.chromium.launch_persistent_context(user_data_dir, **o), title
+        except Exception:
+            continue
+    for channel in ("msedge", "chrome"):
+        try:
+            o = dict(opts)
+            o["channel"] = channel
+            return p.chromium.launch_persistent_context(user_data_dir, **o), channel
+        except Exception:
+            continue
+    raise AvitoError(browser_mode_no_browser_message())
+
+
 class AvitoClient:
     """HTTP-клиент Авито с парсингом поисковой выдачи."""
 
-    def __init__(self, min_delay: float = 2.5, max_delay: float = 4.5,
+    def __init__(self, min_delay: float = 3.0, max_delay: float = 5.5,
                  proxy: str | None = None):
         self.min_delay = min_delay
         self.max_delay = max_delay
         self.proxy = None
         self.session = self._make_http_session()
-        self.session.headers.update(HEADERS)
         if proxy:
             self.set_proxy(proxy)
         self._warmed = False
@@ -174,11 +300,11 @@ class AvitoClient:
         self._last_req = 0.0
         self._req_times: deque = deque()
         self._req_lock = threading.Lock()
-        # карточки объявлений грузятся чаще и параллельно (но с отдельным
-        # мягким лимитером), чтобы «Уточнить характеристики» не ждал минутами
-        self.item_min_delay = 0.45
-        self.item_max_delay = 0.85
-        self.item_max_per_minute = 45
+        # карточки объявлений — последовательно и с мягким лимитером,
+        # чтобы «Уточнить характеристики» не упиралось в блокировку IP
+        self.item_min_delay = 1.0
+        self.item_max_delay = 1.8
+        self.item_max_per_minute = 24
         self._item_last_req = 0.0
         self._item_req_times: deque = deque()
         self._item_lock = threading.Lock()
@@ -187,13 +313,82 @@ class AvitoClient:
 
     @staticmethod
     def _make_http_session():
-        """Сессия с TLS/HTTP2-отпечатком Chrome (curl_cffi), если доступна."""
+        """Сессия с TLS/HTTP2-отпечатком Chrome 131 (curl_cffi).
+
+        Заголовки UA/Sec-Ch-Ua берутся из _BASE_HEADERS и соответствуют
+        выбранному профилю, а Accept/Sec-Fetch-* выставляются под каждый
+        запрос (HTML-страница или XHR к JSON-эндпоинту).
+        """
         if _curl_requests is not None:
+            sess = None
             try:
-                return _curl_requests.Session(impersonate="chrome")
+                # default_headers=False — чтобы не подмешивались лишние
+                # Sec-Fetch-User и т.п. от другого типа запроса
+                sess = _curl_requests.Session(
+                    impersonate=BROWSER_IMPERSONATE, default_headers=False)
+            except TypeError:
+                try:
+                    sess = _curl_requests.Session(
+                        impersonate=BROWSER_IMPERSONATE)
+                except Exception:
+                    sess = None
             except Exception:
-                pass
-        return requests.Session()
+                try:
+                    sess = _curl_requests.Session(impersonate="chrome")
+                except Exception:
+                    sess = None
+            if sess is not None:
+                sess.headers.update(_BASE_HEADERS)
+                return sess
+        sess = requests.Session()
+        sess.headers.update(_BASE_HEADERS)
+        return sess
+
+    def _document_headers(self, referer: str | None = None) -> dict:
+        headers = dict(HEADERS)
+        if referer:
+            headers["Referer"] = referer
+        return headers
+
+    def _xhr_headers(self, referer: str | None = None) -> dict:
+        headers = dict(_BASE_HEADERS)
+        headers.update({
+            "Accept": "application/json, text/plain, */*",
+            "Referer": referer or BASE_URL + "/",
+            "X-Requested-With": "XMLHttpRequest",
+            "X-Source": "client-browser",
+            "Sec-Fetch-Site": "same-origin",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+        })
+        return headers
+
+    @staticmethod
+    def _is_xhr_url(url: str) -> bool:
+        return "/web/" in (url or "")
+
+    def _request_headers(self, url: str, referer: str | None = None) -> dict:
+        if self._is_xhr_url(url):
+            return self._xhr_headers(referer)
+        return self._document_headers(referer)
+
+    def _send_get(self, sess, url: str, headers, timeout: int):
+        """GET через общий вежливый лимитер (под блокировкой)."""
+        with self._req_lock:
+            self._polite_wait()
+            resp = sess.get(url, timeout=timeout, headers=headers)
+            self._note_request()
+        return resp
+
+    def _send_post_json(self, sess, url: str, payload, headers,
+                        timeout: int = 15):
+        """POST JSON через общий вежливый лимитер."""
+        with self._req_lock:
+            self._polite_wait()
+            resp = sess.post(url, json=payload, timeout=timeout,
+                             headers=headers)
+            self._note_request()
+        return resp
 
     def _iter_session_cookies(self):
         """Кук-джар в виде списка Cookie (поддерживает requests и curl_cffi)."""
@@ -280,30 +475,106 @@ class AvitoClient:
 
     # ------------------------------------------------------------------ HTTP
 
+    @staticmethod
+    def _block_kind(resp) -> str:
+        """Точнее определить тип блокировки (капча или просто лимит IP)."""
+        text = getattr(resp, "text", "") or ""
+        status = getattr(resp, "status_code", 0) or 0
+        kind = AvitoClient.classify_block(text, status)
+        if kind == "captcha":
+            return "captcha"
+        headers = getattr(resp, "headers", None) or {}
+        try:
+            show = str(headers.get("X-Firewall-Show-Captcha")
+                       or headers.get("x-firewall-show-captcha") or "").lower()
+        except Exception:
+            show = ""
+        if show == "true":
+            return "captcha"
+        low = text[:8000].lower()
+        if status in (403, 429):
+            if "too-many-requests" in low and "firewall/captcha/show" in low:
+                return "captcha"
+            if _has_firewall_captcha(text):
+                return "captcha"
+        return kind
+
+    def _solve_firewall_pow(self, resp, referer: str | None = None,
+                            sess=None) -> bool:
+        """Решить proof-of-work Авито после ответа 439.
+
+        Браузер в этом случае делает:
+        POST /web/3/firewallPow/get {challenge} -> JWT с id и compl,
+        затем подбирает nonce (SHA-256(id:nonce) с compl нулей) и
+        POST /web/3/firewallPow/verify {challenge, nonce}.
+        """
+        try:
+            challenge = _pow_challenge_from_response(resp)
+            if not challenge:
+                return False
+            sess = sess if sess is not None else self.session
+            headers = self._xhr_headers(referer)
+            headers["Origin"] = BASE_URL
+            r1 = self._send_post_json(
+                sess, _POW_GET_URL, {"challenge": challenge}, headers)
+            if getattr(r1, "status_code", 0) != 200:
+                return False
+            try:
+                data1 = r1.json()
+            except Exception:
+                return False
+            try:
+                jwt = data1["success"]["result"]["challenge_jwt"]
+            except Exception:
+                return False
+            if not isinstance(jwt, str) or not jwt:
+                return False
+            cid, compl = _decode_pow_jwt(jwt)
+            nonce = _find_pow_nonce(cid, compl)
+            r2 = self._send_post_json(
+                sess, _POW_VERIFY_URL,
+                {"challenge": jwt, "nonce": nonce}, headers)
+            if getattr(r2, "status_code", 0) != 200:
+                return False
+            try:
+                data2 = r2.json()
+            except Exception:
+                return False
+            ok = _pow_verified(data2)
+            if ok and sess is self.session:
+                self._session_version += 1
+            return ok
+        except Exception:
+            return False
+
     def _get(self, url: str, timeout: int = 30, retries: int = 3,
              referer: str | None = None):
-        """GET с паузами, повторными попытками и проверкой блокировки."""
+        """GET с паузами, повторами, PoW на 439 и проверкой блокировки."""
         last_exc = None
-        headers = {"Referer": referer} if referer else None
-        for attempt in range(retries):
+        pow_tried = False
+        attempt = 0
+        while attempt < retries:
+            headers = self._request_headers(url, referer)
             try:
-                with self._req_lock:
-                    self._polite_wait()
-                    resp = self.session.get(url, timeout=timeout,
-                                            headers=headers)
-                    self._note_request()
+                resp = self._send_get(self.session, url, headers, timeout)
             except Exception as exc:  # сетевые ошибки (requests/curl_cffi)
                 last_exc = exc
                 time.sleep(1.5 * (attempt + 1))
+                attempt += 1
                 continue
+            if getattr(resp, "status_code", None) == 439 and not pow_tried:
+                pow_tried = True
+                if self._solve_firewall_pow(resp, referer=referer):
+                    continue  # повторяем исходный запрос без траты попытки
             if self.is_blocked(resp):
                 self._note_block()
-                if self.classify_block(resp.text, resp.status_code) == "captcha":
+                if self._block_kind(resp) == "captcha":
                     raise AvitoCaptchaError(self._captcha_message())
                 raise AvitoIpBlockError(self._ip_block_message())
             if resp.status_code >= 500:
                 last_exc = AvitoError(f"Ошибка сервера Авито: {resp.status_code}")
                 time.sleep(2.0 * (attempt + 1))
+                attempt += 1
                 continue
             if resp.status_code == 404:
                 raise AvitoError(
@@ -320,7 +591,6 @@ class AvitoClient:
         sess = getattr(tls, "session", None)
         if sess is None or getattr(tls, "version", None) != self._session_version:
             sess = self._make_http_session()
-            sess.headers.update(HEADERS)
             for c in self._iter_session_cookies():
                 try:
                     sess.cookies.set(c.name, c.value,
@@ -358,10 +628,12 @@ class AvitoClient:
 
     def _get_item(self, url: str, timeout: int = 30, retries: int = 2,
                   referer: str | None = None):
-        """GET карточки объявления: параллельно и с отдельным лимитером."""
+        """GET карточки объявления: последовательно и с отдельным лимитером."""
         last_exc = None
-        headers = {"Referer": referer} if referer else None
-        for attempt in range(retries):
+        pow_tried = False
+        attempt = 0
+        while attempt < retries:
+            headers = self._document_headers(referer)
             try:
                 self._item_polite_wait()
                 sess = self._detail_session()
@@ -369,17 +641,22 @@ class AvitoClient:
             except Exception as exc:  # сетевые ошибки
                 last_exc = exc
                 time.sleep(0.4 * (attempt + 1))
+                attempt += 1
                 continue
+            if getattr(resp, "status_code", None) == 439 and not pow_tried:
+                pow_tried = True
+                if self._solve_firewall_pow(resp, referer=referer, sess=sess):
+                    continue  # повторяем карточку после PoW
             if self.is_blocked(resp):
                 self._note_block()
-                if self.classify_block(resp.text,
-                                       resp.status_code) == "captcha":
+                if self._block_kind(resp) == "captcha":
                     raise AvitoCaptchaError(self._captcha_message())
                 raise AvitoIpBlockError(self._ip_block_message())
             if resp.status_code >= 500:
                 last_exc = AvitoError(
                     f"Ошибка сервера Авито: {resp.status_code}")
                 time.sleep(0.8 * (attempt + 1))
+                attempt += 1
                 continue
             if resp.status_code == 404:
                 raise AvitoError(
@@ -455,11 +732,13 @@ class AvitoClient:
             "Авито ограничил доступ: проблема в блокировке IP-адреса.\n\n"
             "Что можно сделать:\n"
             "1. Нажать «▶ Продолжить запросы» внизу окна — поиск повторится.\n"
-            "2. Подождать 10–30 минут и попробовать снова.\n"
-            "3. Уменьшить число страниц поиска.\n"
-            "4. Сменить интернет (например, раздать Wi-Fi с телефона) "
+            "2. Включить «Браузерный режим» и пройти проверку в окне "
+            "браузера.\n"
+            "3. Подождать 10–30 минут и попробовать снова.\n"
+            "4. Уменьшить число страниц поиска.\n"
+            "5. Сменить интернет (например, раздать Wi-Fi с телефона) "
             "или указать прокси в поле «Прокси».\n"
-            "5. Если сессия устарела — нажми «👤 Войти в Авито»."
+            "6. Если сессия устарела — нажми «👤 Войти в Авито»."
         )
 
     @staticmethod
@@ -529,10 +808,12 @@ class AvitoClient:
         try:
             url = BASE_URL + "/web/1/slocations?limit=10&q=" + \
                 requests.utils.quote(city)
-            with self._req_lock:
-                self._polite_wait()
-                resp = self.session.get(url, timeout=15)
-                self._note_request()
+            resp = self._send_get(
+                self.session, url, self._xhr_headers(), 15)
+            if (getattr(resp, "status_code", None) == 439
+                    and self._solve_firewall_pow(resp, referer=BASE_URL + "/")):
+                resp = self._send_get(
+                    self.session, url, self._xhr_headers(), 15)
             if not self.is_blocked(resp) and resp.status_code == 200:
                 found = self._parse_slocations(resp.json(), city)
                 if found:
@@ -682,7 +963,7 @@ class AvitoClient:
                 except AvitoCaptchaError:
                     items, total = self.parse_search_html(html)
             except AvitoBlockedError:
-                cooldown = random.uniform(45, 75) * self.pace_factor
+                cooldown = random.uniform(120, 180) * self.pace_factor
                 if progress:
                     progress(f"Авито притормозил (блокировка IP) — пауза "
                              f"{int(cooldown)} сек (нажми «Продолжить "
@@ -817,7 +1098,7 @@ class AvitoClient:
                     html = self._fetch_browser(url, progress)
                 except AvitoBlockedError:
                     # блокировка IP: адаптивная пауза и повтор
-                    cooldown = random.uniform(45, 75) * self.pace_factor
+                    cooldown = random.uniform(120, 180) * self.pace_factor
                     if progress:
                         progress(f"Авито притормозил (блокировка IP) — пауза "
                                  f"{int(cooldown)} сек (нажми «Продолжить "
@@ -884,7 +1165,13 @@ class AvitoClient:
     # --------------------------------------------------------- браузер-режим
 
     def _fetch_browser(self, url: str, progress=None) -> str:
-        """Получить HTML через реальный браузер (капчу решает человек)."""
+        """Получить HTML через реальный браузер (проверку решает человек).
+
+        Использует постоянный профиль browser_profile/ — куки, PoW и
+        Qrator-проверка сохраняются между запусками. Если Авито показал
+        страницу с капчей/галочкой, программа не закрывает окно сразу,
+        а ждёт, пока пользователь пройдёт проверку.
+        """
         try:
             from playwright.sync_api import sync_playwright  # type: ignore
         except ImportError as exc:
@@ -894,74 +1181,129 @@ class AvitoClient:
                 f"и браузер: {_playwright_install_cmd()}"
             ) from exc
 
-        with sync_playwright() as p:
-            launch_opts = {"headless": False}
-            if self.proxy:
-                launch_opts["proxy"] = {"server": self.proxy}
-            browser, _browser_name = launch_playwright_chromium(
-                p, launch_opts)
-            ctx = browser.new_context(user_agent=HEADERS["User-Agent"],
-                                      locale="ru-RU")
-            # подгружаем куки сессии Авито (обход блокировки IP)
+        html = ""
+        ctx = None
+        browser = None
+        try:
+            with sync_playwright() as p:
+                launch_opts = {
+                    "headless": False,
+                    "args": [
+                        "--disable-blink-features=AutomationControlled",
+                        "--start-maximized",
+                    ],
+                }
+                if self.proxy:
+                    launch_opts["proxy"] = {"server": self.proxy}
+                try:
+                    os.makedirs(BROWSER_PROFILE_DIR, exist_ok=True)
+                except Exception:
+                    pass
+                ctx = None
+                if os.path.isdir(BROWSER_PROFILE_DIR):
+                    try:
+                        ctx, _name = launch_playwright_chromium_persistent(
+                            p, BROWSER_PROFILE_DIR, launch_opts,
+                            context_opts={"locale": "ru-RU",
+                                          "viewport": None})
+                    except Exception:
+                        ctx = None
+                if ctx is None:
+                    browser, _name = launch_playwright_chromium(p, launch_opts)
+                    ctx = browser.new_context(locale="ru-RU", viewport=None)
+                try:
+                    ctx.add_init_script(
+                        "Object.defineProperty(navigator, 'webdriver', "
+                        "{get: () => false});")
+                except Exception:
+                    pass
+                # сохранённые куки сессии подхватываем, только если в профиле
+                # ещё нет кук Авито — чтобы не затереть свежие Qrator/PoW
+                try:
+                    existing = [c for c in ctx.cookies()
+                                if "avito" in (c.get("domain") or "")]
+                    if not existing:
+                        cookies_path = os.path.join(
+                            APP_DIR, "session_cookies.json")
+                        with open(cookies_path, encoding="utf-8") as f:
+                            data = json.load(f)
+                        valid = [c for c in data
+                                 if isinstance(c, dict) and c.get("name")
+                                 and c.get("value")]
+                        if valid:
+                            ctx.add_cookies(valid)
+                except Exception:
+                    pass
+                pages = getattr(ctx, "pages", None) or []
+                page = pages[0] if pages else ctx.new_page()
+                page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+                if progress:
+                    progress("Браузер открыт — если появилась проверка, "
+                             "реши её…", None, None)
+                # ждём, пока на странице не появится выдача: если это
+                # проверка Авито — человек решает её в окне браузера
+                deadline = time.time() + 180
+                blocked_since = None
+                last_note = time.time()
+                while time.time() < deadline:
+                    try:
+                        html = page.content()
+                    except Exception:
+                        time.sleep(1)
+                        continue
+                    if "data-mfe-state" in html:
+                        break
+                    captcha = _has_firewall_captcha(html)
+                    low_head = html[:4000].lower()
+                    is_block = ("доступ ограничен" in low_head
+                                or "проблема с ip" in low_head)
+                    if captcha:
+                        blocked_since = None
+                        if progress and time.time() - last_note > 8:
+                            last_note = time.time()
+                            progress("Авито просит проверку — реши её в окне "
+                                     "браузера (галочка/капча)…", None, None)
+                    elif is_block:
+                        if blocked_since is None:
+                            blocked_since = time.time()
+                        elif time.time() - blocked_since > 8:
+                            break  # блок без капчи — ждать нечего
+                    else:
+                        blocked_since = None
+                        if progress and time.time() - last_note > 8:
+                            last_note = time.time()
+                            progress("Жду загрузки страницы Авито…",
+                                     None, None)
+                    time.sleep(1.5)
+                # забираем свежие куки из браузера в нашу сессию
+                changed = False
+                try:
+                    for c in ctx.cookies():
+                        if "avito" in (c.get("domain") or ""):
+                            self.session.cookies.set(
+                                c["name"], c["value"],
+                                domain=c.get("domain") or "",
+                                path=c.get("path") or "/")
+                            changed = True
+                except Exception:
+                    pass
+                if changed:
+                    self._session_version += 1
+        finally:
             try:
-                cookies_path = os.path.join(
-                    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                    "session_cookies.json")
-                with open(cookies_path, encoding="utf-8") as f:
-                    data = json.load(f)
-                valid = [c for c in data
-                         if isinstance(c, dict) and c.get("name")
-                         and c.get("value")]
-                if valid:
-                    ctx.add_cookies(valid)
+                if ctx is not None:
+                    ctx.close()
+                elif browser is not None:
+                    browser.close()
             except Exception:
                 pass
-            page = ctx.new_page()
-            page.goto(url, wait_until="domcontentloaded", timeout=60_000)
-            if progress:
-                progress("Браузер открыт — если появилась капча, реши её…",
-                         None, None)
-            # ждём, пока на странице не появится выдача: если это капча —
-            # человек решает её в окне браузера, программа ждёт до 3 минут
-            deadline = time.time() + 180
-            html = ""
-            last_note = time.time()
-            while time.time() < deadline:
-                html = page.content()
-                if "data-mfe-state" in html:
-                    break
-                low_head = html[:4000].lower()
-                if "доступ ограничен" in low_head or "проблема с ip" in low_head:
-                    break  # блокировка IP — капчу не покажут
-                if progress and time.time() - last_note > 8:
-                    last_note = time.time()
-                    progress("Жду решения капчи в окне браузера…", None, None)
-                time.sleep(2)
-            # забираем свежие куки из браузера в нашу сессию
-            try:
-                for c in ctx.cookies():
-                    if "avito" in (c.get("domain") or ""):
-                        self.session.cookies.set(
-                            c["name"], c["value"],
-                            domain=c.get("domain") or "",
-                            path=c.get("path") or "/")
-            except Exception:
-                pass
-            browser.close()
         if AvitoClient.html_looks_blocked(html):
-            if AvitoClient.classify_block(html) == "captcha":
+            if _has_firewall_captcha(html):
                 raise AvitoCaptchaError(
-                    "Капча не решена (окно браузера закрыто или время вышло).\n"
-                    "Повтори поиск — откроется окно с капчей, реши её.")
-            raise AvitoIpBlockError(
-                "Авито ограничил доступ: проблема в блокировке IP-адреса.\n\n"
-                "Совет: выключите «Браузерный режим» — обычный режим "
-                "работает с вашей сессией Авито (куки загружаются "
-                "автоматически).\n"
-                "Если и обычный режим блокируется — нажмите «▶ Продолжить "
-                "запросы» внизу, обновите сессию кнопкой «👤 Войти в Авито» "
-                "или смените сеть/прокси."
-            )
+                    "Проверка Авито не пройдена (окно браузера закрыто "
+                    "или время вышло).\nПовтори поиск — откроется окно "
+                    "с проверкой, пройди её.")
+            raise AvitoIpBlockError(self._ip_block_message())
         return html
 
     # ------------------------------------------------------------- разбор
@@ -1372,7 +1714,13 @@ class AvitoClient:
     def download_image(self, url: str) -> bytes | None:
         """Скачать картинку (для показа в интерфейсе)."""
         try:
-            resp = self.session.get(url, timeout=15)
+            headers = dict(_BASE_HEADERS)
+            headers.update({
+                "Accept": "image/avif,image/webp,image/apng,image/svg+xml,"
+                          "image/*,*/*;q=0.8",
+                "Referer": BASE_URL + "/",
+            })
+            resp = self.session.get(url, timeout=15, headers=headers)
             if resp.status_code == 200 and len(resp.content) > 100:
                 return resp.content
         except Exception:
