@@ -127,7 +127,7 @@ THEMES = {
         "tab_selected_hover": "#664200",
         "success": "#4cc38a",
         "success_hover": "#63d39b",
-        "success_text": "#0c2418",
+        "success_text": "#000000",
         "success_soft": "#23392f",
         "success_soft_hover": "#2d4a3d",
         "success_soft_text": "#8be0b6",
@@ -182,7 +182,7 @@ THEMES = {
         "tab_selected_hover": "#3894ec",
         "success": "#22a39b",
         "success_hover": "#2ab5ac",
-        "success_text": "#ffffff",
+        "success_text": "#000000",
         "success_soft": "#dff5f4",
         "success_soft_hover": "#c9eeeb",
         "success_soft_text": "#146b66",
@@ -2005,7 +2005,8 @@ class App(ctk.CTk):
         self.btn_resume = self._ui_btn(
             status, "▶  Продолжить запросы",
             command=self._on_resume_clicked, variant="success",
-            width=180, height=30, size=12, state="disabled")
+            width=180, height=30, size=12, state="disabled",
+            text_color="#000000", text_color_disabled="#000000")
         self.btn_resume.grid(row=0, column=1, padx=(8, 12), pady=(6, 4))
         self.progress = ctk.CTkProgressBar(
             status, height=4, corner_radius=2, fg_color=p["progress_bg"],
