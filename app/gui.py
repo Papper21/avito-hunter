@@ -1627,7 +1627,7 @@ class App(ctk.CTk):
             variant="danger", height=32, size=11, state="disabled")
         self.btn_stop.grid(row=0, column=0, sticky="ew", padx=(0, 3))
         self.btn_export = self._ui_btn(
-            action_row, "📄  Экспорт CSV",
+            action_row, "📄  Экспорт в CSV",
             command=self.export_csv, variant="secondary",
             height=32, size=11)
         self.btn_export.grid(row=0, column=1, columnspan=1, sticky="ew",
