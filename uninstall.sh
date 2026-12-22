@@ -25,6 +25,7 @@ case "$a2" in
     n|N|нет|Нет) ;;
     *)
         rm -f session_cookies.json config.json cpu_scores.json gpu_scores.json favorites.json
+        rm -rf browser_profile
         echo "   Личные данные удалены."
         ;;
 esac
