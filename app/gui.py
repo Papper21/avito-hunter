@@ -28,7 +28,7 @@ from PIL import Image, ImageTk
 
 from . import __version__
 from . import browsers as browser_registry
-from .avito import AvitoClient, AvitoError
+from .avito import AvitoClient, AvitoError, BROWSER_PROFILE_DIR
 from .catalog import SERIES_BY_BRAND, models_for
 from .cities import ALL_CITIES
 from .deals import analyze_market, extract_model_display, model_key
@@ -4290,7 +4290,8 @@ class App(ctk.CTk):
                 "Будут удалены:\n"
                 "• сессия входа в Авито (session_cookies.json)\n"
                 "• сохранённые фильтры и прокси (config.json)\n"
-                "• избранные объявления (favorites.json)\n\n"
+                "• избранные объявления (favorites.json)\n"
+                "• профиль браузерного режима (browser_profile/)\n\n"
                 "После этого программу можно безопасно передавать другому "
                 "человеку — твой аккаунт Авито ему не достанется.\n\n"
                 "Продолжить?"):
@@ -4300,6 +4301,10 @@ class App(ctk.CTk):
                 os.remove(path)
             except OSError:
                 pass
+        try:
+            shutil.rmtree(BROWSER_PROFILE_DIR, ignore_errors=True)
+        except Exception:
+            pass
         self.favorites.clear()
         self._refresh_favorites()
         _tmpdir = tempfile.gettempdir()
