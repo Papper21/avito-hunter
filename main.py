@@ -82,7 +82,9 @@ def main():
     parser.add_argument("--cli", metavar="ЗАПРОС",
                         help="режим командной строки, запрос например "
                              "'lenovo thinkpad t480'")
-    parser.add_argument("--city", default="Москва", help="город (по умолчанию Москва)")
+    parser.add_argument("--city", default="Москва",
+                        help="город или несколько через запятую "
+                             "(по умолчанию Москва)")
     parser.add_argument("--pages", type=int, default=3, help="страниц поиска (1-30)")
     parser.add_argument("--pmin", type=int, default=None, help="минимальная цена")
     parser.add_argument("--pmax", type=int, default=None, help="максимальная цена")

@@ -32,7 +32,18 @@ from .avito import AvitoClient, AvitoError, BROWSER_PROFILE_DIR
 from .catalog import SERIES_BY_BRAND, models_for
 from .cities import ALL_CITIES
 from .deals import analyze_market, extract_model_display, model_key
+from .export import (
+    export_csv as write_csv_file,
+    export_html as write_html_file,
+    export_xlsx as write_xlsx_file,
+)
 from .models import Listing, clean_display_title
+from .risks import (
+    SEVERITY_ICONS,
+    assess_listing_risk,
+    build_risk_context,
+)
+from .updates import check_latest_release
 from .parts import filter_laptop_listings, is_part_listing
 from .yearweb import lookup_year as lookup_web_year
 from .power import cpu_power, gpu_power, prefetch_for_listings
@@ -435,6 +446,11 @@ class _CityPicker(ctk.CTkFrame):
         self._popup = None
         self._root_bind_id = None
         self._root_esc_bind_id = None
+        self._multi_popup = None
+        self._multi_root_bind_id = None
+        self._multi_root_esc_bind_id = None
+        self._multi_selected: set[str] = set()
+        self._multi_btns: dict = {}
         self.entry = ctk.CTkEntry(
             self, textvariable=variable, height=34, corner_radius=12,
             border_width=1, fg_color=p["input_bg"],
@@ -449,6 +465,12 @@ class _CityPicker(ctk.CTkFrame):
             text_color=p["text"], font=ctk.CTkFont(size=13),
             command=self._toggle)
         self.btn.pack(side="left", padx=(6, 0))
+        self.multi_btn = ctk.CTkButton(
+            self, text="🌍", width=36, height=34, corner_radius=12,
+            fg_color=p["surface2"], hover_color=p["card_hover"],
+            text_color=p["text"], font=ctk.CTkFont(size=13),
+            command=self._toggle_multi)
+        self.multi_btn.pack(side="left", padx=(4, 0))
 
     def bind_input(self, sequence, func):
         self.entry.bind(sequence, func)
@@ -457,17 +479,38 @@ class _CityPicker(ctk.CTkFrame):
         if self._popup is not None:
             self.close_popup()
         else:
+            self.close_multi_popup()
             self._open_popup()
+
+    def _toggle_multi(self):
+        if self._multi_popup is not None:
+            self.close_multi_popup()
+        else:
+            self.close_popup()
+            self._open_multi_popup()
+
+    def _current_cities(self) -> list[str]:
+        raw = (self._variable.get() or "").replace(";", ",")
+        out: list[str] = []
+        for part in raw.split(","):
+            name = part.strip()
+            if name and name not in out:
+                out.append(name)
+        return out
 
     def set_filter(self, text: str):
         """Отфильтровать список городов по введённому тексту."""
-        q = (text or "").strip().lower()
+        raw = text or ""
+        # при вводе нескольких городов через запятую фильтруем по последнему
+        if "," in raw or ";" in raw:
+            raw = raw.replace(";", ",").split(",")[-1]
+        q = raw.strip().lower()
         if not q:
             matches = list(self._all_values)
         else:
             matches = [c for c in self._all_values if q in c.lower()]
             if not matches:
-                raw = (text or "").strip()
+                raw = raw.strip()
                 matches = [raw] if raw else []
         self._values = matches
         if self._popup is not None:
@@ -574,6 +617,172 @@ class _CityPicker(ctk.CTkFrame):
                 top.destroy()
             except Exception:
                 pass
+
+    # ----------------------------------------------- выбор нескольких городов
+
+    def _open_multi_popup(self):
+        p = self._palette_getter()
+        root = self.winfo_toplevel()
+        values = list(self._all_values)
+        selected = set(self._current_cities())
+        if not selected:
+            selected = {"Москва"}
+        self._multi_selected = set(selected)
+        cols = 3
+        btn_w, btn_h = 200, 28
+        rows = (len(values) + cols - 1) // cols
+        box_w = cols * (btn_w + 8) + 8
+        scroll_h = min(rows * (btn_h + 6) + 8, 300)
+        top = ctk.CTkFrame(root, fg_color=p["border"], corner_radius=14)
+        inner = ctk.CTkFrame(top, fg_color=p["picker_bg"], corner_radius=12)
+        inner.pack(padx=1, pady=1, fill="both", expand=True)
+        head = ctk.CTkFrame(inner, fg_color="transparent")
+        head.pack(fill="x", padx=8, pady=(6, 2))
+        self._multi_count_lbl = ctk.CTkLabel(
+            head, text=f"Города (выбрано: {len(selected)})", anchor="w",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=p["text"])
+        self._multi_count_lbl.pack(side="left")
+        ctk.CTkButton(
+            head, text="Готово", width=82, height=26, corner_radius=8,
+            fg_color=p["accent"], hover_color=p["accent_hover"],
+            text_color=p["accent_text"],
+            font=ctk.CTkFont(size=11, weight="bold"),
+            command=self._apply_multi).pack(side="right")
+        ctk.CTkButton(
+            head, text="Сброс", width=64, height=26, corner_radius=8,
+            fg_color=p["surface2"], hover_color=p["card_hover"],
+            text_color=p["text"], font=ctk.CTkFont(size=11),
+            command=self._clear_multi).pack(side="right", padx=(0, 4))
+        scroll = ctk.CTkScrollableFrame(
+            inner, fg_color=p["picker_bg"], corner_radius=12,
+            width=box_w, height=scroll_h,
+            scrollbar_button_color=p["scrollbar"],
+            scrollbar_button_hover_color=p["scrollbar_hover"])
+        scroll.pack(fill="both", expand=True, padx=1, pady=(0, 1))
+        self._multi_btns = {}
+
+        def style(val, btn):
+            on = val in self._multi_selected
+            btn.configure(
+                fg_color=p["accent"] if on else p["surface2"],
+                hover_color=(p["accent_hover"] if on else p["card_hover"]),
+                text_color=(p["accent_text"] if on else p["text"]),
+                font=ctk.CTkFont(size=11,
+                                 weight="bold" if on else "normal"))
+
+        def toggle(val, btn):
+            if val in self._multi_selected:
+                self._multi_selected.discard(val)
+            else:
+                self._multi_selected.add(val)
+            style(val, btn)
+            try:
+                self._multi_count_lbl.configure(
+                    text=f"Города (выбрано: {len(self._multi_selected)})")
+            except Exception:
+                pass
+
+        for i, val in enumerate(values):
+            r, c = divmod(i, cols)
+            btn = ctk.CTkButton(
+                scroll, text=val, width=btn_w, height=btn_h,
+                corner_radius=8, fg_color=p["surface2"],
+                hover_color=p["card_hover"], text_color=p["text"],
+                font=ctk.CTkFont(size=11))
+            btn.configure(command=lambda v=val, b=btn: toggle(v, b))
+            style(val, btn)
+            btn.grid(row=r, column=c, padx=3, pady=2, sticky="ew")
+            self._multi_btns[val] = btn
+        for c in range(cols):
+            scroll.grid_columnconfigure(c, weight=1)
+        top.update_idletasks()
+        w = box_w + 8
+        h = scroll_h + 56
+        rx0, ry0 = root.winfo_rootx(), root.winfo_rooty()
+        rw, rh = max(root.winfo_width(), w), max(root.winfo_height(), h)
+        x = self.winfo_rootx() - rx0
+        y = self.winfo_rooty() - ry0 + self.winfo_height() + 3
+        if x + w > rw - 4:
+            x = max(4, rw - w - 4)
+        if y + h > rh - 4:
+            y_above = self.winfo_rooty() - ry0 - h - 3
+            y = y_above if y_above >= 4 else max(4, rh - h - 4)
+        top.place(x=x, y=y)
+        top.lift()
+        self._multi_popup = top
+        self._multi_root_bind_id = root.bind(
+            "<Button-1>", self._multi_main_click, add="+")
+        self._multi_root_esc_bind_id = root.bind(
+            "<Escape>", lambda *_args: self.close_multi_popup(), add="+")
+
+    def _clear_multi(self):
+        self._multi_selected.clear()
+        for val, btn in getattr(self, "_multi_btns", {}).items():
+            try:
+                p = self._palette_getter()
+                btn.configure(fg_color=p["surface2"],
+                              hover_color=p["card_hover"],
+                              text_color=p["text"],
+                              font=ctk.CTkFont(size=11))
+            except Exception:
+                pass
+        try:
+            self._multi_count_lbl.configure(text="Города (выбрано: 0)")
+        except Exception:
+            pass
+
+    def _apply_multi(self):
+        selected = [c for c in self._all_values
+                    if c in self._multi_selected]
+        for c in self._current_cities():
+            if c not in selected and c not in self._all_values:
+                selected.append(c)
+        if not selected:
+            selected = self._current_cities() or ["Москва"]
+        self._variable.set(", ".join(selected))
+        self.close_multi_popup()
+
+    def _multi_main_click(self, event):
+        top = self._multi_popup
+        if top is None:
+            return
+        try:
+            path = str(event.widget)
+        except Exception:
+            path = ""
+        my = str(self)
+        tp = str(top)
+        if path == my or path.startswith(my + "."):
+            return
+        if path == tp or path.startswith(tp + "."):
+            return
+        self.close_multi_popup()
+
+    def close_multi_popup(self):
+        top = self._multi_popup
+        self._multi_popup = None
+        root = None
+        try:
+            root = self.winfo_toplevel()
+        except Exception:
+            pass
+        if root is not None:
+            for attr, seq in (("_multi_root_bind_id", "<Button-1>"),
+                              ("_multi_root_esc_bind_id", "<Escape>")):
+                bid = getattr(self, attr, None)
+                if bid:
+                    try:
+                        root.unbind(seq, bid)
+                    except Exception:
+                        pass
+                    setattr(self, attr, None)
+        if top is not None:
+            try:
+                top.destroy()
+            except Exception:
+                pass
+        self._multi_btns = {}
 
 
 class _NavTabs:
@@ -1180,6 +1389,7 @@ class App(ctk.CTk):
         self._sort_rev = True
         self._searching = False
         self.favorites: dict[int, Listing] = {}
+        self._update_info: dict | None = None
 
         self._init_vars()
         self._build_ui()
@@ -1193,6 +1403,8 @@ class App(ctk.CTk):
             self.lbl_status.configure(
                 text=f"Куки сессии Авито загружены ({n} шт.) ✓ — готов к поиску.")
         self.after(120, self._poll_queue)
+        # проверка обновлений идёт в фоне и не мешает работе
+        self.after(1800, self._start_update_check)
 
     @staticmethod
     def _read_theme_pref() -> str:
@@ -1244,6 +1456,7 @@ class App(ctk.CTk):
         self._login_dialog = None
         self._count_labels = {}
         self.tree_all = self.tree_top = None
+        self.btn_update = None
 
     def _build_ui(self):
         if self.theme_key == "classic":
@@ -1273,7 +1486,8 @@ class App(ctk.CTk):
         self.city_box.bind("<KeyRelease>", self._on_city_type)
         self.city_box.bind("<Return>", lambda *_args: self.start_search())
         ctk.CTkLabel(left, text="Начни печатать — список отфильтруется. "
-                                "Можно вписать любой город.",
+                                "Можно вписать любой город или несколько "
+                                "через запятую (Москва, Казань).",
                      anchor="w", font=ctk.CTkFont(size=11),
                      text_color="#8a8a8a", wraplength=290).pack(fill="x", padx=10, pady=(2, 0))
 
@@ -1377,8 +1591,8 @@ class App(ctk.CTk):
                                       command=self.stop_search, state="disabled")
         self.btn_stop.pack(fill="x", padx=10, pady=(0, 4))
 
-        ctk.CTkButton(left, text="📄 Экспорт в CSV", height=32,
-                      fg_color="#3a3f4b", command=self.export_csv).pack(
+        ctk.CTkButton(left, text="📄 Экспорт (CSV / XLSX / HTML)", height=32,
+                      fg_color="#3a3f4b", command=self.export_data).pack(
             fill="x", padx=10, pady=6)
 
         ctk.CTkButton(left, text="📐 Уточнить характеристики",
@@ -1542,6 +1756,11 @@ class App(ctk.CTk):
             fg_color="#2e5d34", hover_color="#3a7342",
             command=self._on_resume_clicked, state="disabled")
         self.btn_resume.grid(row=0, column=1, padx=(8, 0))
+        self.btn_update = ctk.CTkButton(
+            status, text="", width=1, height=26,
+            fg_color="#3a3f4b", hover_color="#4a4f5b",
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._open_update_page)
 
         # ============ пульсирующая полоска внизу ============
         self.progress = ctk.CTkProgressBar(self, height=6, corner_radius=0,
@@ -1747,6 +1966,13 @@ class App(ctk.CTk):
         nav_btn("Все объявления", "📋", "Все", 84)
         nav_btn("🏆 Топ выгодных", "🏆", "Топ", 84)
         nav_btn("⭐ Избранное", "⭐", "Избранное", 116)
+        self.btn_update = ctk.CTkButton(
+            nav_bar, text="", width=1, height=28,
+            corner_radius=14 if is_aoi else 9,
+            fg_color=p["accent_soft"], hover_color=p["card_hover"],
+            text_color=p["accent"],
+            font=ctk.CTkFont(size=10, weight="bold"),
+            command=self._open_update_page)
 
         main_container = ctk.CTkFrame(right_wrap, fg_color="transparent")
         main_container.grid(row=1, column=0, sticky="nsew")
@@ -1823,8 +2049,8 @@ class App(ctk.CTk):
             variant="danger", height=32, size=11, state="disabled")
         self.btn_stop.grid(row=0, column=0, sticky="ew", padx=(0, 3))
         self.btn_export = self._ui_btn(
-            action_row, "📄  Экспорт в CSV",
-            command=self.export_csv, variant="secondary",
+            action_row, "📄  Экспорт",
+            command=self.export_data, variant="secondary",
             height=32, size=11)
         self.btn_export.grid(row=0, column=1, columnspan=1, sticky="ew",
                              padx=(3, 0))
@@ -1889,7 +2115,8 @@ class App(ctk.CTk):
         self.city_box.bind_input("<KeyRelease>", self._on_city_type)
         self.city_box.bind_input("<Return>", lambda *_args: self.start_search())
         ctk.CTkLabel(body1, text="Начни печатать — список отфильтруется. "
-                                 "Можно вписать любой город.",
+                                 "Можно вписать город или несколько через "
+                                 "запятую; 🌍 — выбрать несколько.",
                      anchor="w", font=ctk.CTkFont(size=10),
                      text_color=p["subtle"], wraplength=260,
                      justify="left").pack(fill="x", padx=10, pady=(3, 0))
@@ -2347,6 +2574,7 @@ class App(ctk.CTk):
         self.tree_fav = None
         self.cmp_tree = None
         self.btn_export = None
+        self.btn_update = None
         self._aoi_bg_canvas = None
         self._aoi_bg_size = None
         self._build_ui()
@@ -2367,7 +2595,57 @@ class App(ctk.CTk):
             self.lbl_status.configure(text=status_text)
         if resume_enabled:
             self._set_resume_enabled(True)
+        self._apply_update_badge()
         self._save_config()
+
+    # ------------------------------------------------ фоновая проверка обновлений
+
+    def _start_update_check(self):
+        """Запустить фоновую проверку новой версии (не блокирует GUI)."""
+        if os.environ.get("AVITO_HUNTER_NO_UPDATE_CHECK"):
+            return
+        threading.Thread(target=self._update_worker, daemon=True).start()
+
+    def _update_worker(self):
+        try:
+            info = check_latest_release(__version__)
+        except Exception:
+            info = None
+        if info:
+            self._q.put(("update_available", info))
+
+    def _apply_update_badge(self):
+        btn = getattr(self, "btn_update", None)
+        if btn is None:
+            return
+        info = getattr(self, "_update_info", None)
+        try:
+            if info and info.get("version"):
+                btn.configure(text=f"⬆ Доступна {info['version']}")
+                if self.theme_key == "classic":
+                    btn.grid(row=0, column=2, padx=(8, 0))
+                elif btn.winfo_manager() != "pack":
+                    btn.pack(side="right", padx=(4, 10), pady=8)
+            else:
+                if self.theme_key == "classic":
+                    btn.grid_remove()
+                else:
+                    btn.pack_forget()
+        except Exception:
+            pass
+
+    def _open_update_page(self):
+        info = getattr(self, "_update_info", None) or {}
+        url = (info.get("url")
+               or "https://github.com/Papper21/avito-hunter/releases/latest")
+        try:
+            webbrowser.open(url)
+            ver = info.get("version")
+            self.lbl_status.configure(
+                text=(f"Открываю страницу загрузки версии {ver}…"
+                      if ver else "Открываю страницу релизов…"))
+        except Exception:
+            pass
 
     # ------------------------------------------------------------- логика фильтров
 
@@ -2526,6 +2804,10 @@ class App(ctk.CTk):
         if isinstance(city, _CityPicker):
             try:
                 city.close_popup()
+            except Exception:
+                pass
+            try:
+                city.close_multi_popup()
             except Exception:
                 pass
             city = None
@@ -3057,6 +3339,9 @@ class App(ctk.CTk):
                                 text += (f" Осталось ещё {remaining} — "
                                          f"нажми «Уточнить характеристики».")
                             self.lbl_status.configure(text=text)
+                elif kind == "update_available":
+                    self._update_info = msg[1]
+                    self._apply_update_badge()
                 elif kind == "login_status":
                     self.lbl_status.configure(text=msg[1])
                 elif kind == "login_ask_ready":
@@ -3364,6 +3649,8 @@ class App(ctk.CTk):
     def _show_detail(self, listing_id: int):
         l = next((x for x in self.listings if x.id == listing_id), None)
         if not l:
+            l = self.favorites.get(int(listing_id))
+        if not l:
             return
         self._current = l
         self._update_fav_button()
@@ -3383,6 +3670,23 @@ class App(ctk.CTk):
         else:
             lines.append(
                 "📉 Выгода: недостаточно похожих объявлений для оценки")
+        # проверка на риски
+        risk = self._risk_for(l)
+        lines.append("")
+        lines.append(f"🛡 Проверка на риски: {risk.headline}")
+        if risk.flags:
+            for flag in risk.flags:
+                icon = SEVERITY_ICONS.get(flag.severity, "•")
+                lines.append(f"   {icon} {flag.text}")
+        else:
+            facts = [
+                f"Фото: {risk.photo_count}",
+                f"Описание: {risk.description_length} симв.",
+                "компания" if l.is_company else "частный продавец",
+            ]
+            if l.seller_reviews is not None:
+                facts.append(f"отзывов: {l.seller_reviews}")
+            lines.append("   " + " · ".join(facts))
         lines += [
             "",
             f"⚙️ Характеристики: {l.specs_text()}",
@@ -3489,7 +3793,77 @@ class App(ctk.CTk):
 
     # ------------------------------------------------------------- экспорт
 
+    def _risk_context(self) -> dict:
+        """Контекст рисков по текущей выдаче и избранному."""
+        known = list(self.listings)
+        ids = {int(getattr(x, "id", 0) or 0) for x in known}
+        for fav in self.favorites.values():
+            fid = int(getattr(fav, "id", 0) or 0)
+            if fid not in ids:
+                known.append(fav)
+                ids.add(fid)
+        return build_risk_context(known)
+
+    def _risk_for(self, l, context=None):
+        return assess_listing_risk(
+            l, context if context is not None else self._risk_context())
+
+    def _save_exported(self, path: str, count: int):
+        self.lbl_status.configure(
+            text=f"Экспортировано {count} объявлений → {path}")
+        messagebox.showinfo("Экспорт", f"Сохранено: {path}")
+
+    def _run_export(self, path: str, fmt: str, items: list):
+        ctx = self._risk_context()
+        if fmt == "csv":
+            count = write_csv_file(path, items, ctx)
+        elif fmt == "html":
+            params = self._last_search_params or {}
+            meta = {
+                "query": params.get("query") or "",
+                "city": self.var_city.get().strip(),
+                "stats": self.stats,
+            }
+            count = write_html_file(path, items, ctx, meta)
+        else:
+            count = write_xlsx_file(path, items, ctx)
+        self._save_exported(path, count)
+
+    def export_data(self):
+        """Экспорт в Excel (XLSX), HTML-отчёт или CSV на выбор."""
+        items = self._filtered()
+        if not items:
+            messagebox.showinfo("Экспорт", "Сначала выполните поиск")
+            return
+        path = filedialog.asksaveasfilename(
+            title="Экспорт результатов",
+            defaultextension=".xlsx",
+            filetypes=[
+                ("Excel (XLSX) — оформление и ссылки", "*.xlsx"),
+                ("HTML-отчёт — фото, ссылки, риски", "*.html"),
+                ("CSV — таблица", "*.csv"),
+            ],
+            initialfile="avito_notebooks.xlsx")
+        if not path:
+            return
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".csv":
+            fmt = "csv"
+        elif ext in (".html", ".htm"):
+            fmt = "html"
+        elif ext == ".xlsx":
+            fmt = "xlsx"
+        else:
+            path = path + ".xlsx"
+            fmt = "xlsx"
+        try:
+            self._run_export(path, fmt, items)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Экспорт",
+                                 f"Не удалось сохранить файл: {exc}")
+
     def export_csv(self):
+        """Прямой экспорт CSV (оставлен для совместимости)."""
         items = self._filtered()
         if not items:
             messagebox.showinfo("Экспорт", "Сначала выполните поиск")
@@ -3501,30 +3875,10 @@ class App(ctk.CTk):
         if not path:
             return
         try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
-                w = csv.writer(f, delimiter=";")
-                w.writerow([
-                    "Выгода %", "Цена", "Старая цена", "Модель", "Название", "Ссылка",
-                    "Диагональ", "RAM", "SSD", "Процессор", "Видеокарта",
-                    "Разрешение", "Продавец", "Компания", "Рейтинг", "Отзывы",
-                    "Город", "Адрес", "Дата", "Описание",
-                ])
-                for l in items:
-                    s = l.specs
-                    w.writerow([
-                        f"{l.deviation:+.1f}" if l.market_price else "",
-                        l.price, l.old_price or "", l.model_name or "", l.title, l.url,
-                        s.get("diagonal", ""), s.get("ram", ""),
-                        s.get("storage", ""), s.get("cpu", ""), s.get("gpu", ""),
-                        s.get("resolution", ""),
-                        l.seller_name, "да" if l.is_company else "нет",
-                        l.seller_rating or "", l.seller_reviews or "",
-                        l.location, l.address, l.date_text, l.description,
-                    ])
-            self.lbl_status.configure(text=f"Экспортировано {len(items)} объявлений → {path}")
-            messagebox.showinfo("Экспорт", f"Сохранено: {path}")
-        except OSError as exc:
-            messagebox.showerror("Экспорт", f"Не удалось сохранить файл: {exc}")
+            self._run_export(path, "csv", items)
+        except Exception as exc:  # noqa: BLE001
+            messagebox.showerror("Экспорт",
+                                 f"Не удалось сохранить файл: {exc}")
 
     def _show_no_results_dialog(self, head: str, hint: str, breakdown=None):
         """Диалог «ничего не нашлось» с предложением прошлых поколений."""
@@ -3753,6 +4107,8 @@ class App(ctk.CTk):
 
         specs = [l.specs or {} for l in items]
         fmt = self._fmt_price
+        risk_ctx = self._risk_context()
+        risks = [assess_listing_risk(l, risk_ctx) for l in items]
 
         def fmtv(v, suf=""):
             return f"{v}{suf}" if v else "—"
@@ -3763,45 +4119,123 @@ class App(ctk.CTk):
                 if s.get("matrix") else None for s in specs]
         cpus = [cpu_power(s) if s.get("cpu") else None for s in specs]
         gpus = [gpu_power(s) if s.get("gpu") else None for s in specs]
+        brights = [s.get("brightness") for s in specs]
+        ratings = [l.seller_rating for l in items]
+        reviews = [l.seller_reviews for l in items]
+        photos = [len(l.images or []) for l in items]
+
+        best = {
+            "price": self._best_marks(prices, "min"),
+            "dev": self._best_marks(devs, "max"),
+            "mat": self._best_marks(mats, "max"),
+            "bright": self._best_marks(brights, "max"),
+            "cpu": self._best_marks(cpus if any(cpus) else [], "max"),
+            "gpu": self._best_marks(gpus if any(gpus) else [], "max"),
+            "ram": self._best_marks([s.get("ram") for s in specs], "max"),
+            "storage": self._best_marks([s.get("storage") for s in specs],
+                                        "max"),
+            "rating": self._best_marks(ratings, "max"),
+            "reviews": self._best_marks(reviews, "max"),
+            "photos": self._best_marks(photos, "max"),
+            "risk": self._best_marks([r.score for r in risks], "min"),
+        }
+
+        def verdicts_for(i: int, l: Listing, s: dict, r) -> str:
+            out: list[str] = []
+            if l.market_price and l.deviation >= 5:
+                if r.level == "high":
+                    out.append("цена ниже рынка, но есть риски")
+                else:
+                    out.append(f"дешевле рынка на {l.deviation:.0f}%")
+            if len(best["price"]) == 1 and i in best["price"]:
+                out.append("самая низкая цена")
+            if (len(best["dev"]) == 1 and i in best["dev"]
+                    and l.market_price):
+                out.append("лучшая выгода")
+            if len(best["cpu"]) == 1 and i in best["cpu"]:
+                out.append("мощнее процессор")
+            if len(best["gpu"]) == 1 and i in best["gpu"]:
+                out.append("мощнее видеокарта")
+            if len(best["ram"]) == 1 and i in best["ram"]:
+                out.append("больше RAM")
+            if len(best["storage"]) == 1 and i in best["storage"]:
+                out.append("больше SSD")
+            if len(best["mat"]) == 1 and i in best["mat"]:
+                out.append("лучше матрица")
+            if len(best["bright"]) == 1 and i in best["bright"]:
+                out.append("ярче экран")
+            if (len(best["risk"]) == 1 and i in best["risk"]
+                    and any(x.score for x in risks)):
+                out.append("меньше рисков")
+            if r.level == "clean":
+                out.append("без явных рисков")
+            if not l.is_company and not r.reseller:
+                out.append("частный продавец")
+            return "; ".join(out[:4]) if out else "—"
+
+        def short_flag(f) -> str:
+            if f.code == "reseller":
+                return "признаки перекупа/магазина"
+            text = f.text
+            return text if len(text) <= 58 else text[:57] + "…"
+
+        def risk_reasons(r) -> str:
+            if not r.flags:
+                return "—"
+            picked = [short_flag(f) for f in r.flags[:2]]
+            if r.reseller and "признаки перекупа/магазина" not in picked:
+                picked.append("признаки перекупа/магазина")
+            text = "; ".join(picked)
+            return text if len(text) <= 150 else text[:149] + "…"
 
         rows = [
-            ("Цена", [f"{fmt(l.price)} ₽" for l in items],
-             self._best_marks(prices, "min")),
+            ("Цена", [f"{fmt(l.price)} ₽" for l in items], best["price"]),
             ("Выгода (дешевле рынка)",
-             [f"{l.deviation:+.1f}%" if l.market_price else "—" for l in items],
-             self._best_marks(devs, "max")),
+             [f"{l.deviation:+.1f}%" if l.market_price else "—"
+              for l in items], best["dev"]),
+            ("🛡 Риск", [r.short_label for r in risks], best["risk"]),
+            ("Что насторожило", [risk_reasons(r) for r in risks], set()),
+            ("Сильные стороны",
+             [verdicts_for(i, l, specs[i], risks[i])
+              for i, l in enumerate(items)], set()),
             ("Рыночная цена",
              [f"{fmt(l.market_price)} ₽" if l.market_price else "—"
               for l in items], set()),
             ("Модель", [l.model_name or "—" for l in items], set()),
-            ("Год", [str(s.get("year") or "—") for s in specs], set()),
+            ("Город", [l.location or "—" for l in items], set()),
+            ("Год", [str(s.get("year") or "—") for s in specs],
+             self._best_marks([s.get("year") for s in specs], "max")),
             ("Диагональ",
              [f"{s['diagonal']}\"" if s.get("diagonal") else "—"
               for s in specs], set()),
             ("Матрица",
              [str(s["matrix"]).upper() if s.get("matrix") else "—"
-              for s in specs], self._best_marks(mats, "max")),
+              for s in specs], best["mat"]),
             ("Яркость", [fmtv(s.get("brightness"), " нит") for s in specs],
-             self._best_marks([s.get("brightness") for s in specs], "max")),
+             best["bright"]),
             ("Разрешение", [s.get("resolution") or "—" for s in specs], set()),
-            ("Процессор", [s.get("cpu") or "—" for s in specs],
-             self._best_marks(cpus if any(cpus) else [], "max")),
+            ("Процессор", [s.get("cpu") or "—" for s in specs], best["cpu"]),
             ("RAM", [fmtv(s.get("ram"), " ГБ") for s in specs],
-             self._best_marks([s.get("ram") for s in specs], "max")),
+             best["ram"]),
             ("Накопитель", [fmtv(s.get("storage"), " ГБ") for s in specs],
-             self._best_marks([s.get("storage") for s in specs], "max")),
+             best["storage"]),
             ("Видеокарта", [s.get("gpu") or "—" for s in specs],
-             self._best_marks(gpus if any(gpus) else [], "max")),
+             best["gpu"]),
             ("Продавец",
              [(l.seller_name or "—")
               + (" (компания)" if l.is_company else " (частное)")
               for l in items], set()),
+            ("Рейтинг", [fmtv(l.seller_rating) for l in items],
+             best["rating"]),
+            ("Отзывы", [fmtv(l.seller_reviews) for l in items],
+             best["reviews"]),
+            ("Фото", [str(n) for n in photos], best["photos"]),
             ("Дата", [l.date_text or "—" for l in items], set()),
         ]
-        for label, vals, best in rows:
+        for label, vals, best_set in rows:
             shown = []
             for i, v in enumerate(vals):
-                if i in best and 0 < len(best) < len(items):
+                if i in best_set and 0 < len(best_set) < len(items):
                     shown.append("★ " + v)
                 else:
                     shown.append(v)
@@ -4325,6 +4759,8 @@ class App(ctk.CTk):
         messagebox.showinfo(
             "Как пользоваться Avito Hunter",
             "1. Выбери город, бренд, серию (и модель, если нужно).\n"
+            "   Несколько городов: кнопка 🌍 или через запятую\n"
+            "   (Москва, Санкт-Петербург, Казань).\n"
             "2. Задай фильтры: цена, диагональ, RAM.\n"
             "3. Нажми «🔍 Поиск».\n\n"
             "Что покажет программа:\n"
@@ -4333,10 +4769,17 @@ class App(ctk.CTk):
             "  насколько цена ниже средней по такой же модели.\n"
             "  При равной выгоде выше стоит ноут с процессором\n"
             "  мощнее, затем — с экраном лучше (матрица + яркость).\n"
-            "• Клик по строке — фото, описание, характеристики.\n"
+            "• Клик по строке — фото, описание, характеристики и\n"
+            "  проверка на риски: мало фото, дефекты, предоплата,\n"
+            "  подозрительное описание, признаки перекупа/магазина.\n"
+            "• «📄 Экспорт» — CSV, Excel (XLSX) или HTML-отчёт.\n"
+            "• В избранном выбери 2–4 объявления (Ctrl+клик) —\n"
+            "  появится подробное сравнение с рисками и плюсами.\n"
             "• «↗ Открыть на Авито» — перейти на само объявление.\n\n"
-            "Оформление (Современный / Классический) можно сменить\n"
-            "внизу панели фильтров — выбор сохраняется.\n\n"
+            "Оформление (Современный / Классический / Aoi) можно\n"
+            "сменить в панели фильтров — выбор сохраняется.\n"
+            "Новая версия проверяется в фоне; если она есть, сверху\n"
+            "появится кнопка «⬆ Доступна …».\n\n"
             "Если Авито начнёт блокировать — нажми\n"
             "«👤 Войти в Авито (обновить сессию)».")
 

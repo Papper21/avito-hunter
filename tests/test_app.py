@@ -1845,6 +1845,208 @@ _yw._CACHE = _orig_cache
 _yw._MISSES = _orig_misses
 _td3.cleanup()
 
+# ================================================================ 1.4: риски
+print("== RISKS: проверка объявлений ==")
+from app import risks as _risks_mod
+
+def _rl(i=1, **kw):
+    l = Listing(id=i, title="Ноутбук Lenovo ThinkPad T480 i5 16/512",
+                url=f"https://www.avito.ru/x/{i}", price=35000,
+                old_price=None, discount_percent=None,
+                description="Отличный ноутбук, всё работает, без царапин, "
+                            "не на запчасти. Экран 14 IPS, батарея держит "
+                            "5 часов, куплен в магазине, есть чек. " * 2,
+                images=["a", "b", "c", "d", "e"], location="Москва",
+                address="", date_text="1 день назад", seller_name="Иван",
+                seller_rating=4.9, seller_reviews=15, is_company=False)
+    l.specs = {"cpu": "i5-8250U", "gpu": "uhd 620", "ram": 16,
+               "storage": 512, "diagonal": 14.0}
+    l.model_key = "t480"; l.model_name = "T480"
+    l.market_price = 38000; l.deviation = 8.0; l.group_count = 5
+    for k, v in kw.items():
+        setattr(l, k, v)
+    return l
+
+_rg = _rl()
+_rr = _risks_mod.assess_listing_risk(_rg, _risks_mod.build_risk_context([_rg]))
+check("risk: хорошее объявление чистое", _rr.level, "clean")
+check("risk: чистое без флагов", len(_rr.flags), 0)
+
+_rneg = _rl(description="Всё работает, царапин нет, трещин нет, "
+                        "не на запчасти, ремонт не требуется. Без предоплаты, "
+                        "оплата при получении. Экран IPS, батарея держит.")
+_rr = _risks_mod.assess_listing_risk(_rneg)
+check_true("risk: отрицания не дают дефектов",
+           not any(f.code in ("defects", "cosmetic_defects", "prepay")
+                   for f in _rr.flags))
+
+_rbad = _rl(images=["a"], description="Срочно! Нужна предоплата на карту, "
+            "пишите в телеграм t.me/x. Не включается, экран разбит. "
+            "Китайская копия.", price=10000, market_price=40000,
+            deviation=75.0)
+_rr = _risks_mod.assess_listing_risk(_rbad)
+_codes = {f.code for f in _rr.flags}
+check("risk: высокий риск", _rr.level, "high")
+check_true("risk: мало фото", any("Мало фото" in f.text for f in _rr.flags))
+check_true("risk: предоплата", "prepay" in _codes)
+check_true("risk: подделка", "fake" in _codes)
+check_true("risk: дефекты", "defects" in _codes)
+check_true("risk: слишком низкая цена", "too_cheap" in _codes)
+check_true("risk: контакты вне Авито", "offsite" in _codes)
+
+_ro = _rl()
+_rr = _risks_mod.assess_listing_risk(_ro, _risks_mod.build_risk_context([_ro]))
+check("risk: пустое описание", any(f.code == "no_description"
+                                    for f in _risks_mod.assess_listing_risk(
+                                        _rl(description="")) .flags), True)
+
+_rs = [_rl(i, seller_name="ТехноМир", is_company=True,
+           description="Ноутбуки в наличии, trade-in, оптом, под заказ, "
+                       "менеджер поможет.")
+       for i in (1, 2, 3, 4)]
+_ctx = _risks_mod.build_risk_context(_rs)
+_rr = _risks_mod.assess_listing_risk(_rs[0], _ctx)
+check("risk: перекуп распознан", _rr.reseller, True)
+check_true("risk: флаг перекупа есть",
+           any(f.code == "reseller" and "перекупа" in f.text
+               for f in _rr.flags))
+check_true("risk: несколько объявлений продавца",
+           "4 объявления" in next(f.text for f in _rr.flags
+                                   if f.code == "reseller"))
+
+# ================================================================ 1.4: мультигород
+print("== SEARCH: несколько городов ==")
+import json as _json14
+class _JsonResp14:
+    def __init__(self, payload):
+        self.status_code = 200
+        self._p = payload
+        self.text = _json14.dumps(payload)
+        self.headers = {"content-type": "application/json"}
+    def json(self):
+        return self._p
+_cm = AvitoClient(min_delay=0.001, max_delay=0.002)
+_cm.warmup = lambda: None
+_locmap = {"Москва": (1, "moskva"), "Казань": (2, "kazan")}
+def _resolve14(city):
+    _cm._city_location_id, _slug = _locmap[city]
+    return _slug, city
+_cm.resolve_city = _resolve14
+_cm_urls = []
+_cm.progress = []
+def _get14(url, timeout=30, retries=3, referer=None):
+    _cm_urls.append(url)
+    lid = 1 if "locationId=1" in url else 2
+    pg = 1 if "page=1" in url else 2
+    items = [{"id": 100 + lid, "title": f"Ноутбук {lid}",
+              "urlPath": f"/x/{100 + lid}",
+              "priceDetailed": {"value": 30000}, "description": "ок",
+              "images": []}]
+    if pg == 2:
+        items = [{"id": 200 + lid, "title": f"Ноутбук {lid} 2",
+                  "urlPath": f"/x/{200 + lid}",
+                  "priceDetailed": {"value": 31000}, "description": "ок",
+                  "images": []}]
+    if lid == 2 and pg == 1:
+        items.append({"id": 101, "title": "Общий дубль",
+                      "urlPath": "/x/101",
+                      "priceDetailed": {"value": 20000},
+                      "description": "ок", "images": []})
+    return _JsonResp14({"catalog": {"items": items}, "totalCount": 4})
+_cm._get = _get14
+_cm_events = []
+_cm_res = _cm.search(query="x", city="Москва, Казань", pages=2,
+                     progress=lambda *a: _cm.progress.append(a),
+                     on_page=lambda *a: _cm_events.append(a))
+check("multi: 4 запроса страниц", len(_cm_urls), 4)
+check_true("multi: Москва запрошена",
+           any("locationId=1" in u and "page=2" in u for u in _cm_urls))
+check_true("multi: Казань запрошена",
+           any("locationId=2" in u and "page=2" in u for u in _cm_urls))
+check("multi: дубль убран, всего 4", sorted(l.id for l in _cm_res),
+      [101, 102, 201, 202])
+check("multi: город проставлен", all(l.location for l in _cm_res), True)
+check_true("multi: в прогрессе названия городов",
+           any("Москва (1/2)" in m for m, _, _ in _cm.progress)
+           and any("Казань (2/2)" in m for m, _, _ in _cm.progress))
+check("multi: on_page вызван 4 раза", len(_cm_events), 4)
+
+# ================================================================ 1.4: экспорт
+print("== EXPORT: CSV / XLSX / HTML ==")
+import tempfile as _temp14, zipfile as _zip14
+import xml.etree.ElementTree as _ET14
+from app.export import export_csv as _exp_csv, export_html as _exp_html
+from app.export import export_xlsx as _exp_xlsx
+_td14 = _temp14.TemporaryDirectory()
+_tpath = _td14.name
+_eitems = [_rl(1), _rl(2, seller_name="ТехноМир", is_company=True,
+                       description="Предоплата на карту, не включается, "
+                                   "в наличии, trade-in, оптом.",
+                       images=[], price=15000, market_price=40000,
+                       deviation=62.5)]
+_eitems[0].model_name = "T480"
+_eitems[0].url = "https://www.avito.ru/x/1?a=1&b=2"
+_eitems[0].description = "Описание с <тегами> & амперсандом"
+_eitems[1].model_name = "Legion 5"
+_ep_csv = os.path.join(_tpath, "r.csv")
+_ep_html = os.path.join(_tpath, "r.html")
+_ep_xlsx = os.path.join(_tpath, "r.xlsx")
+check("export: csv строк", _exp_csv(_ep_csv, _eitems), 2)
+check("export: html строк", _exp_html(_ep_html, _eitems,
+                                      meta={"query": "t480 <x>",
+                                            "city": "Москва, Казань"}), 2)
+check("export: xlsx строк", _exp_xlsx(_ep_xlsx, _eitems), 2)
+_ercsv = open(_ep_csv, encoding="utf-8-sig").read()
+check_true("export: csv содержит риски",
+           "Признаки риска" in _ercsv and "перекупа" in _ercsv
+           and "Фото отсутствуют" in _ercsv)
+_erhtml = open(_ep_html, encoding="utf-8").read()
+check_true("export: html экранирует теги",
+           "&lt;тегами&gt; &amp; амперсандом" in _erhtml)
+check_true("export: html содержит риски",
+           "🔴 Высокий" in _erhtml and "t480 &lt;x&gt;" in _erhtml)
+with _zip14.ZipFile(_ep_xlsx) as _z14:
+    _names = _z14.namelist()
+    _okxml = True
+    for _n in _names:
+        try:
+            _ET14.fromstring(_z14.read(_n))
+        except Exception:
+            _okxml = False
+    _sheet = _z14.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    _rels = _z14.read("xl/worksheets/_rels/sheet1.xml.rels").decode("utf-8")
+    check_true("export: xlsx XML корректен", _okxml)
+    check_true("export: xlsx гиперссылки", "External" in _rels
+               and "https://www.avito.ru/x/1?a=1&amp;b=2" in _rels)
+    check_true("export: xlsx риски", "Высокий риск" in _sheet)
+_td14.cleanup()
+
+# ================================================================ 1.4: обновления
+print("== UPDATES: проверка версий ==")
+from app.updates import parse_version as _pv14, is_newer as _in14
+from app.updates import check_latest_release as _clr14
+check("updates: parse v1.4", _pv14("v1.4"), (1, 4))
+check("updates: parse 1.4.2", _pv14("1.4.2"), (1, 4, 2))
+check("updates: 1.3 не новее 1.4", _in14("v1.3", "1.4"), False)
+check("updates: 1.5 новее 1.4", _in14("v1.5", "1.4"), True)
+check("updates: 1.10 новее 1.9", _in14("1.10", "1.9"), True)
+class _UR14:
+    def __init__(self, code, data):
+        self.status_code = code
+        self._d = data
+    def json(self):
+        return self._d
+_res14 = _clr14("1.4", http_get=lambda *a, **k: _UR14(
+    200, {"tag_name": "v1.5", "html_url": "https://example/rel",
+          "name": "Avito Hunter 1.5"}))
+check("updates: новая версия найдена",
+      _res14 and _res14.get("version"), "1.5")
+check("updates: текущая версия игнорируется",
+      _clr14("1.5", http_get=lambda *a, **k: _UR14(
+          200, {"tag_name": "v1.5", "html_url": "x"})), None)
+check("updates: ошибка сети игнорируется",
+      _clr14("1.4", http_get=lambda *a, **k: _UR14(500, {})), None)
+
 print()
 print(f"ИТОГО: {PASS} прошло, {FAIL} упало")
 if FAILED:

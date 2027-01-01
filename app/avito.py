@@ -919,7 +919,8 @@ class AvitoClient:
     def _search_json_pages(self, location_id: int, slug: str, query: str,
                            price_min, price_max, pages: int,
                            private_only: bool, progress, cancel, resume,
-                           on_page) -> list[Listing]:
+                           on_page, label: str = "",
+                           city_name: str = "") -> list[Listing]:
         """Поиск через JSON-эндпоинт с вызовом on_page после каждой страницы."""
         listings: list[Listing] = []
         seen: set[int] = set()
@@ -943,7 +944,7 @@ class AvitoClient:
             if cancel and cancel.is_set():
                 break
             if progress:
-                progress(f"Загрузка страницы {page}/{last_page}…",
+                progress(f"{label}Загрузка страницы {page}/{last_page}…",
                          page - 1, last_page)
             url = self._json_url(location_id, query, price_min, price_max,
                                  private_only, page)
@@ -955,8 +956,8 @@ class AvitoClient:
                 resp = self._get(url, referer=prev_url)
             except AvitoCaptchaError:
                 if progress:
-                    progress("Авито просит капчу — открываю окно браузера, "
-                             "реши её…", page - 1, last_page)
+                    progress(f"{label}Авито просит капчу — открываю окно "
+                             f"браузера, реши её…", page - 1, last_page)
                 html = self._fetch_browser(html_url(page), progress)
                 try:
                     resp = self._get(url, referer=prev_url)
@@ -965,9 +966,9 @@ class AvitoClient:
             except AvitoBlockedError:
                 cooldown = random.uniform(120, 180) * self.pace_factor
                 if progress:
-                    progress(f"Авито притормозил (блокировка IP) — пауза "
-                             f"{int(cooldown)} сек (нажми «Продолжить "
-                             f"запросы», чтобы не ждать)…",
+                    progress(f"{label}Авито притормозил (блокировка IP) — "
+                             f"пауза {int(cooldown)} сек (нажми "
+                             f"«Продолжить запросы», чтобы не ждать)…",
                              page - 1, last_page)
                 end = time.time() + cooldown
                 while time.time() < end:
@@ -982,8 +983,8 @@ class AvitoClient:
                     resp = self._get(url, referer=prev_url)
                 except AvitoCaptchaError:
                     if progress:
-                        progress("Авито просит капчу — открываю окно "
-                                 "браузера, реши её…", page - 1, last_page)
+                        progress(f"{label}Авито просит капчу — открываю окно "
+                                 f"браузера, реши её…", page - 1, last_page)
                     html = self._fetch_browser(html_url(page), progress)
                     items, total = self.parse_search_html(html)
             except AvitoError:
@@ -1008,40 +1009,38 @@ class AvitoClient:
 
             page_new = []
             for it in items:
+                if city_name and not getattr(it, "location", ""):
+                    it.location = city_name
                 if it.id not in seen:
                     seen.add(it.id)
                     listings.append(it)
                     page_new.append(it)
             if progress:
-                progress(f"Страница {page}/{last_page}: +{len(page_new)} "
-                         f"объявлений (всего {len(listings)})",
-                         page, last_page)
+                progress(f"{label}Страница {page}/{last_page}: "
+                         f"+{len(page_new)} объявлений "
+                         f"(всего {len(listings)})", page, last_page)
             if on_page:
                 on_page(page_new, page, last_page, total)
             if not items:
                 break
         return listings
 
-    def search(
+    def _search_single_city(
         self,
-        query: str = "",
-        city: str = "Москва",
-        price_min: int | None = None,
-        price_max: int | None = None,
-        pages: int = 3,
-        private_only: bool = False,
-        browser_mode: bool = False,
-        progress=None,
-        cancel=None,
-        resume=None,
-        on_page=None,
+        city: str,
+        query: str,
+        price_min,
+        price_max,
+        pages: int,
+        private_only: bool,
+        browser_mode: bool,
+        progress,
+        cancel,
+        resume,
+        on_page,
+        label: str = "",
     ) -> list[Listing]:
-        """Поиск ноутбуков.
-
-        progress(строка, готово_страниц, всего_страниц).
-        on_page(new_listings, страница, всего_страниц, total) вызывается
-        после разбора каждой страницы — для постепенного вывода в интерфейс.
-        """
+        """Поиск по одному городу (JSON, при недоступности — HTML)."""
         slug, city_name = self.resolve_city(city)
         location_id = getattr(self, "_city_location_id", None)
         params = {"p": 1}
@@ -1065,15 +1064,13 @@ class AvitoClient:
         seen: set[int] = set()
         last_page = min(pages, 30)  # Авито отдаёт максимум ~1500 объявлений
 
-        if not browser_mode:
-            self.warmup()  # заходим на главную как живой посетитель
-
         # JSON-эндпоинт (бесплатный и лёгкий); если недоступен — HTML-поиск
         if location_id and not browser_mode:
             try:
                 return self._search_json_pages(
                     location_id, slug, query, price_min, price_max, pages,
-                    private_only, progress, cancel, resume, on_page)
+                    private_only, progress, cancel, resume, on_page,
+                    label=label, city_name=city_name)
             except _JsonUnavailable:
                 pass
 
@@ -1081,7 +1078,7 @@ class AvitoClient:
             if cancel and cancel.is_set():
                 break
             if progress:
-                progress(f"Загрузка страницы {page}/{last_page}…",
+                progress(f"{label}Загрузка страницы {page}/{last_page}…",
                          page - 1, last_page)
 
             prev_url = page_url(page - 1) if page > 1 else BASE_URL + "/"
@@ -1093,16 +1090,16 @@ class AvitoClient:
                     html = self._get(url, referer=prev_url).text
                 except AvitoCaptchaError:
                     if progress:
-                        progress("Авито просит капчу — открываю окно "
-                                 "браузера, реши её…", page - 1, last_page)
+                        progress(f"{label}Авито просит капчу — открываю окно "
+                                 f"браузера, реши её…", page - 1, last_page)
                     html = self._fetch_browser(url, progress)
                 except AvitoBlockedError:
                     # блокировка IP: адаптивная пауза и повтор
                     cooldown = random.uniform(120, 180) * self.pace_factor
                     if progress:
-                        progress(f"Авито притормозил (блокировка IP) — пауза "
-                                 f"{int(cooldown)} сек (нажми «Продолжить "
-                                 f"запросы», чтобы не ждать)…",
+                        progress(f"{label}Авито притормозил (блокировка IP) — "
+                                 f"пауза {int(cooldown)} сек (нажми "
+                                 f"«Продолжить запросы», чтобы не ждать)…",
                                  page - 1, last_page)
                     end = time.time() + cooldown
                     while time.time() < end:
@@ -1117,8 +1114,9 @@ class AvitoClient:
                         html = self._get(url, referer=prev_url).text
                     except AvitoCaptchaError:
                         if progress:
-                            progress("Авито просит капчу — открываю окно "
-                                     "браузера, реши её…", page - 1, last_page)
+                            progress(f"{label}Авито просит капчу — открываю "
+                                     f"окно браузера, реши её…",
+                                     page - 1, last_page)
                         html = self._fetch_browser(url, progress)
 
             # Авито может ответить редиректом (301) на страницу категории —
@@ -1128,8 +1126,8 @@ class AvitoClient:
                 if not target:
                     break
                 if progress:
-                    progress("Авито перенаправил запрос — иду по ссылке…",
-                             page - 1, last_page)
+                    progress(f"{label}Авито перенаправил запрос — иду "
+                             f"по ссылке…", page - 1, last_page)
                 if target.startswith("/"):
                     target = BASE_URL + target
                 if browser_mode:
@@ -1143,13 +1141,15 @@ class AvitoClient:
             items, _total = self.parse_search_html(html)
             page_new = []
             for it in items:
+                if city_name and not getattr(it, "location", ""):
+                    it.location = city_name
                 if it.id not in seen:
                     seen.add(it.id)
                     listings.append(it)
                     page_new.append(it)
             new_count = len(page_new)
             if progress:
-                progress(f"Страница {page}/{last_page}: +{new_count} "
+                progress(f"{label}Страница {page}/{last_page}: +{new_count} "
                          f"объявлений (всего {len(listings)})",
                          page, last_page)
             if on_page:
@@ -1161,6 +1161,68 @@ class AvitoClient:
                 break
 
         return listings
+
+    def search(
+        self,
+        query: str = "",
+        city: str = "Москва",
+        price_min: int | None = None,
+        price_max: int | None = None,
+        pages: int = 3,
+        private_only: bool = False,
+        browser_mode: bool = False,
+        progress=None,
+        cancel=None,
+        resume=None,
+        on_page=None,
+    ) -> list[Listing]:
+        """Поиск ноутбуков.
+
+        В city можно передать несколько городов через запятую:
+        «Москва, Санкт-Петербург, Казань». Результаты объединяются,
+        повторяющиеся объявления убираются.
+
+        progress(строка, готово_страниц, всего_страниц).
+        on_page(new_listings, страница, всего_страниц, total) вызывается
+        после разбора каждой страницы — для постепенного вывода в интерфейс.
+        """
+        cities: list[str] = []
+        for part in re.split(r"[,;]", str(city or "")):
+            name = part.strip()
+            if name and name not in cities:
+                cities.append(name)
+        if not cities:
+            cities = ["Москва"]
+        multi = len(cities) > 1
+
+        if not browser_mode:
+            self.warmup()  # заходим на главную как живой посетитель
+
+        all_listings: list[Listing] = []
+        global_seen: set[int] = set()
+
+        def collect(page_new, page, last_page, total):
+            fresh: list[Listing] = []
+            for it in page_new or []:
+                lid = getattr(it, "id", 0) or 0
+                if lid:
+                    if lid in global_seen:
+                        continue
+                    global_seen.add(lid)
+                all_listings.append(it)
+                fresh.append(it)
+            if on_page:
+                on_page(fresh, page, last_page, total)
+
+        for idx, cname in enumerate(cities):
+            if cancel and cancel.is_set():
+                break
+            label = (f"{cname} ({idx + 1}/{len(cities)}): "
+                     if multi else "")
+            self._search_single_city(
+                cname, query, price_min, price_max, pages, private_only,
+                browser_mode, progress, cancel, resume, collect, label=label)
+        return all_listings
 
     # --------------------------------------------------------- браузер-режим
 
